@@ -19,6 +19,7 @@ struct LibraryView: View {
 
     /// The app whose JIT launch this screen started, to show its progress on the right card.
     @State private var jitAppId: String?
+    @Environment(\.horizontalSizeClass) private var sizeClass
     /// The app being linked to a project (the sheet).
     @State private var linking: ProbeModel.DeviceApp?
     @State private var pendingRemoval: RemovalConfirmation?
@@ -77,7 +78,7 @@ struct LibraryView: View {
                     #endif
                     content
                 }
-                .padding(32)
+                .pagePadding()
             }
             .task(id: pendingRemoval?.token) {
                 guard let confirmation = pendingRemoval else { return }
@@ -181,7 +182,7 @@ struct LibraryView: View {
 
     private func groupHeader(_ title: String, subtitle: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.title.weight(.semibold))
+            Text(title).font(sizeClass == .compact ? .title2.weight(.semibold) : .title.weight(.semibold))
             Text(subtitle).font(.callout).foregroundStyle(.secondary)
         }
     }
@@ -556,9 +557,7 @@ struct LibraryView: View {
                 HStack(alignment: .top, spacing: 16) {
                     AppIconView(url: nil, name: "Apparition", size: 72)
                     VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 8) {
-                            Text("Apparition")
-                                .font(.title3.weight(.semibold))
+                        TitleWithBadge(title: "Apparition") {
                             StatusPill(text: "This app", systemImage: "sparkles", tint: .accentColor)
                         }
                         Text(["Version \(SelfUpdate.currentVersion)", me.teamName, me.teamId.map { "Team \($0)" }].compactMap { $0 }.joined(separator: " · "))

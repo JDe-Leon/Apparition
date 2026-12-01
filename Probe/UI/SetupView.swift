@@ -68,12 +68,12 @@ struct SetupView: View {
                         PairStep(model: model)
                     }
                     StepPanel(number: 3, title: "Apple ID", systemImage: "person.crop.circle", done: status.account,
-                              blocked: status.anisette ? nil : "Pair an Apple sign-in companion in the Connection step first.") {
+                              blocked: status.anisette ? nil : "Set an anisette server below the sign-in form, or pair with your computer in the Connection step.") {
                         AppleIDStep(account: account)
                     }
                     finish(status)
                 }
-                .padding(32)
+                .pagePadding()
                 .frame(maxWidth: 960)
                 .frame(maxWidth: .infinity)
             }
@@ -382,6 +382,9 @@ struct AppleIDStep: View {
                     .foregroundStyle(.secondary)
             }
             AnisetteServerField(account: account)
+            #if os(iOS)
+            AdoptCertificateSection(account: account)
+            #endif
             Note(text: "Apple IDs protected with security keys can't sign in here: Apple then asks for the key, which Apparition can't answer on the \(ThisDevice.noun). Use an Apple ID without security keys (a free one works).")
         }
         .onAppear { if email.isEmpty { email = account.lastAppleID ?? "" } }
@@ -529,6 +532,98 @@ struct SelfPairingPanel: View {
                 Note(text: "Paired with \(name).", kind: .success)
             case .failed(let error):
                 Note(text: error, kind: .error)
+            }
+        }
+    }
+}
+#endif
+
+#if os(iOS)
+/// Signing with the certificate of the tool that installed Apparition (SideInstaller, SideStore,
+/// AltStore). A free Apple ID holds two certificates; that tool has used one, and often something
+/// else the other, so Apparition asking for its own fails with error 7460, and revoking theirs would
+/// stop the apps they signed, Apparition included. Their exported .p12 lets Apparition sign with
+/// the same certificate instead.
+struct AdoptCertificateSection: View {
+    let account: AccountModel
+
+    @State private var picking = false
+    @State private var picked: URL?
+    @State private var password = ""
+    @State private var needsPassword = false
+    @State private var note: (text: String, failed: Bool)?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Certificate").font(.headline)
+            Text("Installed Apparition with SideInstaller? Sign with its certificate, so Apparition doesn't need one of your Apple ID's two: in SideInstaller, open Certificates, tap Export on the one it signs with (no password needed), then choose the file here.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+            Button {
+                picking = true
+            } label: {
+                Label("Use Another App's Certificate…", systemImage: "person.badge.key")
+            }
+            .buttonStyle(.bordered)
+            .disabled(account.busy)
+            if needsPassword {
+                SecureField("The .p12's password", text: $password)
+                    .roundedFieldStyle()
+                    .frame(maxWidth: 420)
+                    .onSubmit(adopt)
+                Button("Use It", action: adopt)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(password.isEmpty)
+            }
+            if let note {
+                Note(text: note.text, kind: note.failed ? .error : .success)
+            }
+        }
+        .fileImporter(isPresented: $picking, allowedContentTypes: [.item]) { result in
+            switch result {
+            case .success(let url):
+                // Copied out while access lasts; the password may be asked for after.
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                let copy = FileManager.default.temporaryDirectory.appendingPathComponent("adopt.p12")
+                try? FileManager.default.removeItem(at: copy)
+                do {
+                    try FileManager.default.copyItem(at: url, to: copy)
+                    picked = copy
+                    password = ""
+                    needsPassword = false
+                    adopt()
+                } catch {
+                    note = ("Couldn't read that file: \(error.localizedDescription)", true)
+                }
+            case .failure(let error):
+                note = (error.localizedDescription, true)
+            }
+        }
+    }
+
+    private func adopt() {
+        guard let picked else { return }
+        guard let email = account.email ?? account.lastAppleID, !email.isEmpty else {
+            note = ("Sign in with your Apple ID first, then choose the certificate.", true)
+            return
+        }
+        let reply = AccountModel.call(apparition_adopt_certificate_p12(AccountModel.dataDir.path, email, picked.path, password))
+        if reply["ok"] as? Bool == true {
+            try? FileManager.default.removeItem(at: picked)
+            self.picked = nil
+            needsPassword = false
+            password = ""
+            let name = reply["name"] as? String ?? "that certificate"
+            note = ("Apparition now signs with \(name). Install or refresh again.", false)
+        } else {
+            let error = reply["error"] as? String ?? "That certificate couldn't be used."
+            // An empty password was tried first: a .p12 exported with one asks for it.
+            if password.isEmpty, error.contains("password") {
+                needsPassword = true
+                note = nil
+            } else {
+                note = (error, true)
             }
         }
     }

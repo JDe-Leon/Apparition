@@ -375,11 +375,11 @@ fn covers(pattern: &str, bundle_id: &str) -> bool {
 
 // MARK: Certificate helpers
 
-const COMMON_NAME: &str = "2.5.4.3";
+pub(crate) const COMMON_NAME: &str = "2.5.4.3";
 const ORGANIZATION: &str = "2.5.4.10";
 const ORGANIZATIONAL_UNIT: &str = "2.5.4.11";
 
-fn attribute(name: &Name, oid: &str) -> Option<String> {
+pub(crate) fn attribute(name: &Name, oid: &str) -> Option<String> {
     name.0.iter().flat_map(|rdn| rdn.0.iter()).find(|a| a.oid.to_string() == oid).and_then(|a| {
         Utf8StringRef::try_from(&a.value)
             .map(|s| s.as_str().to_string())
@@ -388,7 +388,7 @@ fn attribute(name: &Name, oid: &str) -> Option<String> {
     })
 }
 
-fn not_after(certificate: &Certificate) -> SystemTime {
+pub(crate) fn not_after(certificate: &Certificate) -> SystemTime {
     certificate.tbs_certificate.validity.not_after.to_system_time()
 }
 

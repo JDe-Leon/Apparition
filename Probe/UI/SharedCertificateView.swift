@@ -67,7 +67,7 @@ struct SlotErrorActions: View {
 
     var body: some View {
         if DeveloperSlots.isCertificateSlotError(error) {
-            Note(text: "Revoking a certificate stops the apps it signed. If one of the two is Apparition's on another device, get its key instead and this \(ThisDevice.noun) signs with that one.", kind: .info)
+            Note(text: "Revoking a certificate stops the apps it signed. If SideInstaller (or SideStore) installed Apparition, don't revoke: export its certificate there and choose it in Setup > Apple ID > Use Another App's Certificate. If one of the two is Apparition's on another device, get its key instead and this \(ThisDevice.noun) signs with that one.", kind: .info)
             HStack(spacing: 12) {
                 GetSigningButton(signing: library.signing, email: account.email ?? account.lastAppleID, onImported: retry)
                 ManageSlotsButton(account: account, library: library, onSignIn: onSetup)

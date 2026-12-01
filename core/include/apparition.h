@@ -80,6 +80,11 @@ char *apparition_export_signing_share(const char *data_dir, const char *email, c
 // key. Returns {ok, path, password, serialNumber}: the password is six new words joined by hyphens,
 // to show and copy. Whoever has both can sign as this Apple ID.
 char *apparition_export_certificate_p12(const char *out_dir);
+// Adopts another sideloader's certificate (a .p12 exported from SideInstaller, SideStore or
+// AltStore; password may be empty) as email's signing key in data_dir, so Apparition signs with
+// that certificate instead of making one of a free account's two. {ok, name, expires}.
+char *apparition_adopt_certificate_p12(const char *data_dir, const char *email, const char *p12_path,
+                                       const char *password);
 
 // Handing the certificate key to a nearby Apparition, checked by a six-digit code both screens
 // show (core/src/nearby.rs). The app moves the messages: each is JSON text, framed on the wire by

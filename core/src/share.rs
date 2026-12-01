@@ -602,3 +602,81 @@ mod local {
         println!("{:?}", result.map_err(|e| e.to_string()));
     }
 }
+
+// MARK: Adopting another sideloader's certificate
+
+/// Takes another sideloader's certificate (SideInstaller's Certificates > Export, SideStore's,
+/// AltStore's) as the Apple ID's signing key, so Apparition signs with that certificate instead
+/// of asking Apple for another. A free account holds two, and a tool that installed Apparition
+/// has usually used one already: without this, Apparition's first signing fails with error 7460
+/// once both are taken, and revoking the other tool's would stop the apps it signed, Apparition
+/// included. isideload then finds the certificate by its key (vendor/isideload/VENDORED.md).
+/// The .p12's password is dropped once it has been opened. Returns `{name, expires}`.
+pub fn adopt_certificate_p12(data_dir: &Path, email: &str, p12: &[u8], password: &str) -> Result<Value, Report> {
+    use p12_keystore::{KeyStore, KeyStoreEntry, Pkcs12ImportPolicy};
+    use rsa::pkcs1::EncodeRsaPublicKey;
+    use x509_cert::{Certificate, der::Decode};
+
+    if email.trim().is_empty() {
+        bail!("Sign in with the Apple ID first (or type it in Setup), so the certificate goes with it.");
+    }
+    let store = KeyStore::from_pkcs12(p12, password, Pkcs12ImportPolicy::Relaxed)
+        .map_err(|_| report!("Can't open the .p12. If you chose a password when exporting it, enter that one."))?;
+    let (_, keys) = store.private_key_chain().ok_or_else(|| report!("The .p12 has no private key. Export the certificate with its key."))?;
+    let der = keys.key().as_der().to_vec();
+    let key = RsaPrivateKey::from_pkcs8_der(&der).map_err(|_| report!("The .p12's key isn't an RSA key, which Apple development certificates use"))?;
+    let public = key.to_public_key().to_pkcs1_der()?;
+
+    let mut certificates: Vec<Vec<u8>> = keys.certs().iter().map(|c| c.as_der().to_vec()).collect();
+    for (_, entry) in store.entries() {
+        if let KeyStoreEntry::Certificate(certificate) = entry {
+            certificates.push(certificate.as_der().to_vec());
+        }
+    }
+    let certificate = certificates
+        .iter()
+        .filter_map(|der| Certificate::from_der(der).ok())
+        .find(|c| c.tbs_certificate.subject_public_key_info.subject_public_key.raw_bytes() == public.as_bytes())
+        .ok_or_else(|| report!("None of the .p12's certificates belongs to its private key"))?;
+    let issuer = crate::identity::attribute(&certificate.tbs_certificate.issuer, crate::identity::COMMON_NAME).unwrap_or_default();
+    if !issuer.contains("Apple Worldwide Developer Relations") {
+        bail!("This isn't an Apple development certificate (it was issued by \"{issuer}\")");
+    }
+    let expires = crate::identity::not_after(&certificate);
+    if expires < std::time::SystemTime::now() {
+        bail!("This certificate has expired. Export the current one from the other app.");
+    }
+    let name = crate::identity::attribute(&certificate.tbs_certificate.subject, crate::identity::COMMON_NAME).unwrap_or_default();
+
+    std::fs::create_dir_all(data_dir)?;
+    let storage = FileStorage::open(data_dir.join("storage.json"));
+    let encoded = BASE64_STANDARD.encode(&der);
+    // isideload hashes the email as typed at sign-in; Apple IDs ignore case.
+    let mut names = vec![key_name(email.trim()), key_name(&email.trim().to_lowercase())];
+    names.dedup();
+    for name in &names {
+        storage.put(name, &encoded)?;
+    }
+    crate::key_imported();
+    tracing::info!("adopted another sideloader's certificate key");
+    let expires = expires.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    Ok(json!({ "name": name, "expires": expires }))
+}
+
+/// Adopts the certificate in the .p12 at `p12_path` (password may be empty) as `email`'s
+/// signing key in `data_dir`. `{ok, name, expires}`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn apparition_adopt_certificate_p12(
+    data_dir: *const c_char,
+    email: *const c_char,
+    p12_path: *const c_char,
+    password: *const c_char,
+) -> *mut c_char {
+    reply((|| {
+        let data_dir = PathBuf::from(unsafe { text(data_dir) }?);
+        let email = unsafe { text(email) }?;
+        let p12 = std::fs::read(unsafe { text(p12_path) }?)?;
+        let password = if password.is_null() { String::new() } else { unsafe { text(password) }? };
+        adopt_certificate_p12(&data_dir, &email, &p12, &password)
+    })())
+}

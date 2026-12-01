@@ -93,3 +93,9 @@ captures or reverse-engineering notes.
 The vendored manifest requests `zip` 9.0.5 to match the core dependency and avoid
 the known parser differential addressed by that release; this is a dependency
 version adjustment, not an upstream source-code change.
+
+Group build: `src/sideload/cert_identity.rs` `find_matching` takes any of the account's
+certificates whose public key is the stored key's, whatever its machine name (upstream also
+required the name to match). A key adopted from another sideloader's exported .p12
+(`share::adopt_certificate_p12`) then signs with that tool's certificate instead of using up one
+of a free account's two.

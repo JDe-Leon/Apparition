@@ -6,8 +6,11 @@ struct AppIconView: View {
     let url: URL?
     let name: String
     var size: CGFloat = 64
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
+        // A phone's narrow width leaves the name beside the icon a few letters a line.
+        let size = sizeClass == .compact ? (self.size * 0.75).rounded() : self.size
         let shape = RoundedRectangle(cornerRadius: size * 0.225, style: .continuous)
         Group {
             if let url {
@@ -47,6 +50,9 @@ struct StatusPill: View {
     var body: some View {
         Label(text, systemImage: systemImage)
             .font(.caption.weight(.semibold))
+            // Never squeezed into a column of letters on a narrow screen: the row wraps instead.
+            .lineLimit(1)
+            .fixedSize()
             .foregroundStyle(tint)
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
@@ -58,10 +64,11 @@ struct StatusPill: View {
 struct Card<Content: View>: View {
     var padding: CGFloat = 24
     @ViewBuilder let content: Content
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
         content
-            .padding(padding)
+            .padding(sizeClass == .compact ? min(padding, 16) : padding)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
     }
@@ -352,5 +359,41 @@ struct StopButton: View {
         }
         .buttonStyle(.bordered)
         .disabled(library.stopping)
+    }
+}
+
+/// A screen's outer margin: the window's on a headset or iPad, a phone's narrower one on iPhone.
+private struct PagePadding: ViewModifier {
+    let regular: CGFloat
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    func body(content: Content) -> some View {
+        content.padding(sizeClass == .compact ? 16 : regular)
+    }
+}
+
+extension View {
+    func pagePadding(_ regular: CGFloat = 32) -> some View {
+        modifier(PagePadding(regular: regular))
+    }
+}
+
+/// A title with a badge beside it where they fit on one line, and the badge under it where they
+/// don't, instead of the title breaking mid-word.
+struct TitleWithBadge<Badge: View>: View {
+    let title: String
+    @ViewBuilder let badge: Badge
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                Text(title).font(.title3.weight(.semibold)).fixedSize()
+                badge
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title).font(.title3.weight(.semibold))
+                badge
+            }
+        }
     }
 }
