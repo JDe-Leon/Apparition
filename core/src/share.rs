@@ -613,34 +613,16 @@ mod local {
 /// included. isideload then finds the certificate by its key (vendor/isideload/VENDORED.md).
 /// The .p12's password is dropped once it has been opened. Returns `{name, expires}`.
 pub fn adopt_certificate_p12(data_dir: &Path, email: &str, p12: &[u8], password: &str) -> Result<Value, Report> {
-    use p12_keystore::{KeyStore, KeyStoreEntry, Pkcs12ImportPolicy};
     use rsa::pkcs1::EncodeRsaPublicKey;
     use x509_cert::{Certificate, der::Decode};
 
     if email.trim().is_empty() {
         bail!("Sign in with the Apple ID first (or type it in Setup), so the certificate goes with it.");
     }
-    let store = KeyStore::from_pkcs12(p12, password, Pkcs12ImportPolicy::Relaxed)
-        .map_err(|_| report!("Can't open the .p12. If you chose a password when exporting it, enter that one."))?;
-    // A key bag the password doesn't open is skipped rather than refused, so with no password
-    // a protected .p12 (SideStore's export) reads as having no key: ask for the password then.
-    let (_, keys) = store.private_key_chain().ok_or_else(|| {
-        if password.is_empty() {
-            report!("This .p12 needs its password: enter the one the other app showed or chose when exporting it.")
-        } else {
-            report!("The .p12 has no private key with that password. Check the password, or export the certificate again with its key.")
-        }
-    })?;
-    let der = keys.key().as_der().to_vec();
+    let (der, certificates) = read_p12(p12, password)?;
     let key = RsaPrivateKey::from_pkcs8_der(&der).map_err(|_| report!("The .p12's key isn't an RSA key, which Apple development certificates use"))?;
     let public = key.to_public_key().to_pkcs1_der()?;
 
-    let mut certificates: Vec<Vec<u8>> = keys.certs().iter().map(|c| c.as_der().to_vec()).collect();
-    for (_, entry) in store.entries() {
-        if let KeyStoreEntry::Certificate(certificate) = entry {
-            certificates.push(certificate.as_der().to_vec());
-        }
-    }
     let certificate = certificates
         .iter()
         .filter_map(|der| Certificate::from_der(der).ok())
@@ -669,6 +651,44 @@ pub fn adopt_certificate_p12(data_dir: &Path, email: &str, p12: &[u8], password:
     tracing::info!("adopted another sideloader's certificate key");
     let expires = expires.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     Ok(json!({ "name": name, "expires": expires }))
+}
+
+/// A .p12's private key (PKCS#8 DER) and its certificates (DER). p12-keystore keeps only a key
+/// that carries a localKeyId; SideStore's (AltSign's) exports have none, so their key would
+/// seem missing. The `p12` crate reads key bags whatever their attributes (legacy PBE only,
+/// which is what those exports use), so it reads what p12-keystore drops.
+fn read_p12(p12: &[u8], password: &str) -> Result<(Vec<u8>, Vec<Vec<u8>>), Report> {
+    use p12_keystore::{KeyStore, KeyStoreEntry, Pkcs12ImportPolicy};
+    let opened = KeyStore::from_pkcs12(p12, password, Pkcs12ImportPolicy::Relaxed);
+    if let Ok(store) = &opened
+        && let Some((_, chain)) = store.private_key_chain()
+    {
+        let mut certificates: Vec<Vec<u8>> = chain.certs().iter().map(|c| c.as_der().to_vec()).collect();
+        for (_, entry) in store.entries() {
+            if let KeyStoreEntry::Certificate(certificate) = entry {
+                certificates.push(certificate.as_der().to_vec());
+            }
+        }
+        return Ok((chain.key().as_der().to_vec(), certificates));
+    }
+    let password_hint = if password.is_empty() {
+        "This .p12 needs its password: enter the one the other app showed or chose when exporting it."
+    } else {
+        "That password doesn't open this .p12. Check it, or export the certificate again."
+    };
+    let pfx = p12::PFX::parse(p12).map_err(|_| report!("That file isn't a .p12 certificate."))?;
+    if !pfx.verify_mac(password) {
+        bail!("{password_hint}");
+    }
+    let keys = pfx.key_bags(password).unwrap_or_default();
+    let Some(key) = keys.into_iter().next() else {
+        if opened.is_err() {
+            bail!("{password_hint}");
+        }
+        bail!("The .p12 has no private key. Export the certificate with its key.");
+    };
+    let certificates = pfx.cert_x509_bags(password).unwrap_or_default();
+    Ok((key, certificates))
 }
 
 /// Adopts the certificate in the .p12 at `p12_path` (password may be empty) as `email`'s
