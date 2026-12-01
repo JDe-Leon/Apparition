@@ -27,6 +27,8 @@ struct LibraryView: View {
     @State private var confirmingSelfRefresh = false
     @State private var confirmingUpdate = false
     @State private var pickingFile = false
+    /// The app on the device that the picked IPA takes over (Manage with Apparition), if any.
+    @State private var adopting: ProbeModel.DeviceApp?
     @MainActor private static var listedThisLaunch = false
 
     private static let columns = [GridItem(.adaptive(minimum: 420, maximum: 640), spacing: 20)]
@@ -103,8 +105,10 @@ struct LibraryView: View {
             }
             // An .ipa, or a .deb package like Kodi's: Safari's downloads and Files both lead here.
             .fileImporter(isPresented: $pickingFile, allowedContentTypes: [.item]) { result in
+                let target = adopting?.bundleId
+                adopting = nil
                 guard case .success(let url) = result else { return }
-                Task { await library.receiveAppFile(url) }
+                Task { await library.receiveAppFile(url, adopting: target) }
             }
             #endif
             .confirmationDialog("Update Apparition to \(library.availableUpdate?.version ?? "")?", isPresented: $confirmingUpdate, titleVisibility: .visible) {
@@ -311,6 +315,18 @@ struct LibraryView: View {
                 }
                 .buttonStyle(.bordered)
                 .disabled(model.busy || library.busy)
+                #if !os(tvOS)
+                // Installed by another copy of Apparition (or another sideloader): choosing its IPA
+                // updates that copy in place, keeping its data, and from then on Apparition refreshes it.
+                Button {
+                    adopting = app
+                    pickingFile = true
+                } label: {
+                    Label("Manage with Apparition…", systemImage: "arrow.triangle.2.circlepath")
+                }
+                .buttonStyle(.bordered)
+                .disabled(model.busy || library.busy)
+                #endif
                 if service.connected && !(service.state?.repos.isEmpty ?? true) {
                     Button { linking = app } label: { Label("Link to Project…", systemImage: "link") }
                         .buttonStyle(.bordered)

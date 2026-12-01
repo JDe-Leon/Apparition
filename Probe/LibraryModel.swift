@@ -167,6 +167,10 @@ final class LibraryModel {
     private(set) var installErrors: [String: String] = [:]
     /// An app from a file (shared, opened in Apparition or picked), on its way to Install.
     private(set) var incoming: IncomingFile?
+    /// The installed app (bundle ID) the incoming file is to take over: one Apparition didn't
+    /// install, or another copy of Apparition did, whose library this one doesn't have. Installing
+    /// updates it in place, keeping its data, and Apparition refreshes it from then on.
+    private(set) var adoptTarget: String?
 
     /// Whether `status` is an install error already shown under its app's row.
     var statusIsInline: Bool {
@@ -591,13 +595,14 @@ final class LibraryModel {
 
     /// Keeps a copy of an .ipa, or the app a .deb package holds (repacked as an IPA), and reads what
     /// app it is. Nothing is signed or installed until `installIncoming`, which the person confirms.
-    func receiveAppFile(_ url: URL) async {
+    func receiveAppFile(_ url: URL, adopting: String? = nil) async {
         let fileName = url.lastPathComponent
         guard !busy else {
             incoming = .failed(file: fileName, message: "Apparition is busy with another install. Open the file again when it finishes.")
             return
         }
         discardIncoming()
+        adoptTarget = adopting
         incoming = .reading(fileName)
         do {
             incoming = .ready(try await keepAppFile(url, fileName: fileName))
@@ -732,6 +737,7 @@ final class LibraryModel {
 
     /// Drops the app `receiveAppFile` read, and its kept copy unless the library uses it.
     func discardIncoming() {
+        adoptTarget = nil
         if case .ready(let app) = incoming, !installed.contains(where: { $0.ipaFile == app.ipaFile }) {
             try? FileManager.default.removeItem(at: AccountModel.appsDir.appendingPathComponent(app.ipaFile))
             account.refreshDownloads()
@@ -1849,7 +1855,19 @@ extension LibraryModel {
             if let pending = other.takeOver { reserved.insert(pending) }
         }
         let previousAssignment = assignments.records.last { $0.source == record.id && $0.team == signingTeam }
-        let target = appleID ? (record.assignedTeam == team ? record.assignedBundleId : nil) ?? previousAssignment?.target ?? "\(inventory.id).\(team)" : (certificatePlan["target"] as? String ?? inventory.id)
+        // Manage with Apparition: the copy already installed, if this file is that app. Same team:
+        // updated in place under its bundle ID. Another team: its data moves to the new copy.
+        var adopting: ProbeModel.DeviceApp?
+        if case .ready(let file) = incoming, file.ipaFile == record.ipaFile, let adoptTarget {
+            adopting = installedOnDevice(adoptTarget)
+        }
+        if let adopting, adopting.bundleId != inventory.id, !adopting.bundleId.hasPrefix(inventory.id + ".") {
+            throw IDevice.ProbeError("That file is \(inventory.name) (\(inventory.id)), not \(adopting.name) (\(adopting.bundleId)). Choose \(adopting.name)'s IPA.")
+        }
+        let inPlace = adopting.flatMap { app in
+            appleID && app.teamId == team && owners[app.bundleId] == nil && !reserved.contains(app.bundleId) ? app.bundleId : nil
+        }
+        let target = appleID ? inPlace ?? (record.assignedTeam == team ? record.assignedBundleId : nil) ?? previousAssignment?.target ?? "\(inventory.id).\(team)" : (certificatePlan["target"] as? String ?? inventory.id)
         let supported = Set(certificatePlan["supportedExtensions"] as? [String] ?? [])
         let unsupported = Set(inventory.extensions.filter { appleID ? $0.extensionKit : !supported.contains($0.id) }.map(\.id))
         let profiles = (certificatePlan["profiles"]).flatMap { try? JSONSerialization.data(withJSONObject: $0) }
@@ -1858,7 +1876,7 @@ extension LibraryModel {
         var review = InstallReview(inventory: inventory, appleID: appleID, target: target,
             selected: record.selectedExtensions ?? (record.installedBundleId == nil ? [] : inventory.extensions.filter { !record.stripExtensions || !$0.extensionKit }.map(\.id)), unsupported: unsupported, candidates: ids?.appIds ?? [], available: ids?.availableQuantity, signingTeam: signingTeam,
             installed: probe.deviceApps, owners: owners, reserved: reserved, extensionOwners: extensionOwners,
-            dataSource: record.takeOver ?? record.installedBundleId ?? previousAssignment.flatMap { installedOnDevice($0.target)?.bundleId } ?? installedOnDevice("\(inventory.id).\(team)")?.bundleId)
+            dataSource: adopting?.bundleId ?? record.takeOver ?? record.installedBundleId ?? previousAssignment.flatMap { installedOnDevice($0.target)?.bundleId } ?? installedOnDevice("\(inventory.id).\(team)")?.bundleId)
         review.profiles = profiles
         review.profile = resolved?["uuid"] as? String
         review.profileSource = resolved?["source"] as? String

@@ -9,6 +9,7 @@ changes below, so it can be installed and kept running with no computer where iO
 | Signs in through an anisette server by default (`https://mac-ani.jkcoxson.com`), changeable in Setup > Apple ID | `Probe/AccountModel.swift`, `Probe/UI/SetupView.swift` |
 | Pairs with itself from Settings on iOS 27 and later | `core/src/selfpair.rs`, `Probe/SelfPairing.swift` |
 | Imports pairing files from other tools: RemotePairing records, and lockdown pair records (iLoader, StikDebug, SideInstaller), which work up to iOS 26.3 | `Probe/PairingRecord.swift`, `core/src/tunnel.rs` |
+| Takes over an app already installed (by another copy of Apparition, or another sideloader): Library > Other apps > Manage with Apparition, then its IPA. Updated in place, data kept | `Probe/LibraryModel.swift`, `Probe/UI/LibraryView.swift` |
 | Doesn't offer upstream's releases as updates (they'd replace these changes) | `Probe/SelfUpdate.swift` |
 | Builds the IPA on GitHub Actions and publishes it at a fixed link | `.github/workflows/group-ipa.yml` |
 
@@ -42,6 +43,11 @@ Then, in Apparition:
 
 Apparition then refreshes itself and the apps it installed, and Launch with JIT mounts the disk
 image when a restart has unmounted it.
+
+An app Apparition installed is remembered inside Apparition's own storage. A copy of Apparition
+installed afresh (deleted first, or under another bundle ID by another sideloader) starts with an
+empty library and lists those apps under Other apps; Manage with Apparition takes each back
+without deleting it.
 
 ## Updating
 
