@@ -35,6 +35,10 @@ Then, in Apparition:
      pairing, or the Apparition desktop app), or an update to iOS 27.
 3. **Apple ID:** sign in, with Remember password on so refreshes run on their own. The anisette
    server is already set; change it under the sign-in form if it ever stops working.
+4. **Certificate (error 7460):** a free Apple ID has two certificates, and the app that installed
+   Apparition already uses one. Setup > Apple ID > Get SideStore's Certificate asks SideStore for
+   its certificate (allow it there), or choose a .p12 exported from SideInstaller. Apparition
+   then signs with that same certificate instead of asking for a new one.
 
 Apparition then refreshes itself and the apps it installed, and Launch with JIT mounts the disk
 image when a restart has unmounted it.

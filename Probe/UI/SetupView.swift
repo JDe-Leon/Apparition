@@ -548,34 +548,29 @@ struct AdoptCertificateSection: View {
     let account: AccountModel
 
     @State private var picking = false
-    @State private var picked: URL?
-    @State private var password = ""
-    @State private var needsPassword = false
-    @State private var note: (text: String, failed: Bool)?
+    private var adoption: CertificateAdoption { .shared }
 
     var body: some View {
+        @Bindable var adoption = self.adoption
         VStack(alignment: .leading, spacing: 8) {
             Text("Certificate").font(.headline)
-            Text("Installed Apparition with SideInstaller? Sign with its certificate, so Apparition doesn't need one of your Apple ID's two: in SideInstaller, open Certificates, tap Export on the one it signs with (no password needed), then choose the file here.")
+            Text("Installed Apparition with SideStore or SideInstaller? Sign with that app's certificate, so Apparition doesn't need one of your Apple ID's two (error 7460). SideStore can hand it over: tap Get SideStore's Certificate and allow it there. Otherwise export it (SideInstaller: Certificates > Export, no password needed) and choose the file.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
-            Button {
-                picking = true
-            } label: {
-                Label("Use Another App's Certificate…", systemImage: "person.badge.key")
+            ViewThatFits(in: .horizontal) {
+                HStack { buttons }
+                VStack(alignment: .leading) { buttons }
             }
-            .buttonStyle(.bordered)
-            .disabled(account.busy)
-            if needsPassword {
-                SecureField("The .p12's password", text: $password)
+            if adoption.needsPassword {
+                SecureField("The .p12's password", text: $adoption.password)
                     .roundedFieldStyle()
                     .frame(maxWidth: 420)
-                    .onSubmit(adopt)
-                Button("Use It", action: adopt)
+                    .onSubmit { adoption.adopt(account: account) }
+                Button("Use It") { adoption.adopt(account: account) }
                     .buttonStyle(.borderedProminent)
-                    .disabled(password.isEmpty)
+                    .disabled(adoption.password.isEmpty)
             }
-            if let note {
+            if let note = adoption.note {
                 Note(text: note.text, kind: note.failed ? .error : .success)
             }
         }
@@ -585,42 +580,113 @@ struct AdoptCertificateSection: View {
                 // Copied out while access lasts; the password may be asked for after.
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                let copy = FileManager.default.temporaryDirectory.appendingPathComponent("adopt.p12")
-                try? FileManager.default.removeItem(at: copy)
                 do {
-                    try FileManager.default.copyItem(at: url, to: copy)
-                    picked = copy
-                    password = ""
-                    needsPassword = false
-                    adopt()
+                    try adoption.receive(Data(contentsOf: url), password: "", account: account)
                 } catch {
-                    note = ("Couldn't read that file: \(error.localizedDescription)", true)
+                    adoption.note = ("Couldn't read that file: \(error.localizedDescription)", true)
                 }
             case .failure(let error):
-                note = (error.localizedDescription, true)
+                adoption.note = (error.localizedDescription, true)
             }
         }
     }
 
-    private func adopt() {
-        guard let picked else { return }
-        guard let email = account.email ?? account.lastAppleID, !email.isEmpty else {
-            note = ("Sign in with your Apple ID first, then choose the certificate.", true)
+    @ViewBuilder private var buttons: some View {
+        Button {
+            CertificateAdoption.shared.askSideStore()
+        } label: {
+            Label("Get SideStore's Certificate", systemImage: "arrow.down.app")
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(account.busy)
+        Button {
+            picking = true
+        } label: {
+            Label("Choose a .p12…", systemImage: "person.badge.key")
+        }
+        .buttonStyle(.bordered)
+        .disabled(account.busy)
+    }
+}
+
+/// Adopting another app's certificate: from a picked .p12, or from SideStore, which hands its
+/// certificate back through `apparition://certificate?data=<base64 .p12>&password=…` after the
+/// person allows it there. Shared, as the reply arrives through the app's URL handler.
+@MainActor @Observable
+final class CertificateAdoption {
+    static let shared = CertificateAdoption()
+
+    var password = ""
+    var needsPassword = false
+    var note: (text: String, failed: Bool)?
+    @ObservationIgnored private var file: URL?
+
+    /// Opens SideStore, asking for its certificate.
+    func askSideStore() {
+        let callback = "apparition://certificate?data=$(BASE64_CERT)&password=$(PASSWORD)"
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        guard let encoded = callback.addingPercentEncoding(withAllowedCharacters: allowed),
+              let url = URL(string: "sidestore://certificate?callback_template=\(encoded)") else { return }
+        note = nil
+        UIApplication.shared.open(url) { opened in
+            if !opened {
+                Task { @MainActor in
+                    CertificateAdoption.shared.note = ("SideStore isn't installed (or didn't answer). Export the certificate from the app that installed Apparition and choose the file instead.", true)
+                }
+            }
+        }
+    }
+
+    func receive(reply url: URL, account: AccountModel) {
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        func value(_ name: String) -> String? { items.first { $0.name.lowercased() == name }?.value }
+        // Base64 or base64url; a "+" may have become a space on the way.
+        var base64 = (value("data") ?? "").replacingOccurrences(of: " ", with: "+")
+            .replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        base64 += String(repeating: "=", count: (4 - base64.count % 4) % 4)
+        guard !base64.isEmpty, let data = Data(base64Encoded: base64, options: .ignoreUnknownCharacters) else {
+            note = ("SideStore didn't send a certificate. Make sure you're signed in there, then try again.", true)
             return
         }
-        let reply = AccountModel.call(apparition_adopt_certificate_p12(AccountModel.dataDir.path, email, picked.path, password))
+        do {
+            try receive(data, password: value("password") ?? "", account: account)
+        } catch {
+            note = ("Couldn't keep SideStore's certificate: \(error.localizedDescription)", true)
+        }
+    }
+
+    func receive(_ data: Data, password: String, account: AccountModel) throws {
+        let copy = FileManager.default.temporaryDirectory.appendingPathComponent("adopt.p12")
+        try? FileManager.default.removeItem(at: copy)
+        try data.write(to: copy)
+        file = copy
+        self.password = password
+        needsPassword = false
+        adopt(account: account)
+    }
+
+    func adopt(account: AccountModel) {
+        guard let file else { return }
+        guard let email = account.email ?? account.lastAppleID, !email.isEmpty else {
+            note = ("Sign in with your Apple ID first, then get the certificate again.", true)
+            return
+        }
+        let reply = AccountModel.call(apparition_adopt_certificate_p12(AccountModel.dataDir.path, email, file.path, password))
         if reply["ok"] as? Bool == true {
-            try? FileManager.default.removeItem(at: picked)
-            self.picked = nil
+            try? FileManager.default.removeItem(at: file)
+            self.file = nil
             needsPassword = false
             password = ""
             let name = reply["name"] as? String ?? "that certificate"
             note = ("Apparition now signs with \(name). Install or refresh again.", false)
         } else {
             let error = reply["error"] as? String ?? "That certificate couldn't be used."
-            // An empty password was tried first: a .p12 exported with one asks for it.
-            if password.isEmpty, error.contains("password") {
+            // A .p12 exported with a password asks for it.
+            if error.contains("password"), !needsPassword {
                 needsPassword = true
+                password = ""
                 note = nil
             } else {
                 note = (error, true)

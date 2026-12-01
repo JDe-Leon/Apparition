@@ -144,6 +144,12 @@ struct RootView: View {
                         if !Self.jitInAlerts { openWindow(id: JITRequestScene.windowID) }
                         #endif
                     }
+                } else if url.scheme?.lowercased() == "apparition", url.host()?.lowercased() == "certificate" {
+                    #if os(iOS)
+                    // SideStore handing over its certificate (Setup > Apple ID > Get SideStore's Certificate).
+                    CertificateAdoption.shared.receive(reply: url, account: account)
+                    openSetup()
+                    #endif
                 } else if let source = LibraryModel.sourceLink(url) {
                     library.linkedSource = source
                     tab = .browse
