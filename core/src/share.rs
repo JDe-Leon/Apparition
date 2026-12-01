@@ -622,7 +622,15 @@ pub fn adopt_certificate_p12(data_dir: &Path, email: &str, p12: &[u8], password:
     }
     let store = KeyStore::from_pkcs12(p12, password, Pkcs12ImportPolicy::Relaxed)
         .map_err(|_| report!("Can't open the .p12. If you chose a password when exporting it, enter that one."))?;
-    let (_, keys) = store.private_key_chain().ok_or_else(|| report!("The .p12 has no private key. Export the certificate with its key."))?;
+    // A key bag the password doesn't open is skipped rather than refused, so with no password
+    // a protected .p12 (SideStore's export) reads as having no key: ask for the password then.
+    let (_, keys) = store.private_key_chain().ok_or_else(|| {
+        if password.is_empty() {
+            report!("This .p12 needs its password: enter the one the other app showed or chose when exporting it.")
+        } else {
+            report!("The .p12 has no private key with that password. Check the password, or export the certificate again with its key.")
+        }
+    })?;
     let der = keys.key().as_der().to_vec();
     let key = RsaPrivateKey::from_pkcs8_der(&der).map_err(|_| report!("The .p12's key isn't an RSA key, which Apple development certificates use"))?;
     let public = key.to_public_key().to_pkcs1_der()?;
