@@ -264,8 +264,9 @@ impl CertificateIdentity {
             // Any certificate whose key this is, whatever machine name made it: a key adopted from
             // another sideloader (SideInstaller's exported .p12) signs with that tool's
             // certificate instead of taking one of a free account's two slots. The key match is
-            // what makes it ours; the name only told certificates apart before.
-            .filter(|c| c.cert_content.is_some() && c.machine_id.is_some())
+            // what makes it ours; the name only told certificates apart before. Nor is a
+            // machine ID needed: not every tool sends one when asking for its certificate.
+            .filter(|c| c.cert_content.is_some())
         {
             let x509_cert =
                 Certificate::from_der(cert.cert_content.as_ref().ok_or_report()?.as_ref())?;

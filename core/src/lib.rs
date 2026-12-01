@@ -201,6 +201,35 @@ async fn check_certificate(session: &mut Session) -> Result<(), Report> {
     Ok(())
 }
 
+/// For error 7460 (no room for another certificate): the account's certificates, which tool made
+/// each, and whether the key Apparition holds is one of theirs, so the person can tell which
+/// one to adopt (Setup > Apple ID > Certificate) or whether the adopted key matched none.
+async fn certificate_summary(session: &mut Session) -> String {
+    let ours = share::stored_public_key(&session.data_dir, &session.email);
+    let team = session.team.clone();
+    let listed = isideload::dev::certificates::CertificatesApi::list_ios_certs(session.sideloader.get_dev_session(), &team).await;
+    let Ok(certificates) = listed else {
+        return "Signing failed: your Apple ID has no room for another certificate.".into();
+    };
+    let lines: Vec<String> = certificates
+        .iter()
+        .map(|cert| {
+            let key = cert.cert_content.as_ref().and_then(|c| account::public_key(c.as_ref()));
+            let mine = ours.is_some() && key == ours;
+            let expires = cert.expiration_date.as_ref().map(|d| d.to_xml_format()).map(|d| d[..10.min(d.len())].to_string()).unwrap_or_default();
+            format!("{} (expires {expires}){}", cert.machine_name.as_deref().unwrap_or("unnamed"), if mine { ", Apparition holds its key" } else { "" })
+        })
+        .collect();
+    let held = if ours.is_none() {
+        "Apparition holds no certificate key for this Apple ID"
+    } else if lines.iter().any(|l| l.ends_with("holds its key")) {
+        "Apparition holds one of these keys"
+    } else {
+        "the key Apparition holds belongs to none of them (the adopted certificate was revoked or replaced: export the current one again)"
+    };
+    format!("Signing failed: your Apple ID's certificates are {}; {held}.", if lines.is_empty() { "none listed".into() } else { lines.join(", ") })
+}
+
 /// What `check_certificate` makes of this install's key and the public keys of the account's
 /// certificates Apparition made.
 #[derive(Debug, PartialEq, Eq)]
@@ -876,6 +905,12 @@ pub async fn sign_with_apple_id_as(
         && developer_code(error) == Some(7460)
     {
         share::forget_key(&session.data_dir, &session.email);
+    }
+    if let Err(error) = &signed
+        && developer_code(error) == Some(7460)
+    {
+        let summary = certificate_summary(session).await;
+        return Err(report!("{}", errors::describe(error)).context(summary).into_dynamic());
     }
     let (signed, _) = signed.context("Signing failed")?;
     let mut result = json!({"signedPath": signed.to_string_lossy(), "devices": registered, "strippedExtensions": stripped});
