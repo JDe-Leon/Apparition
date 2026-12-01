@@ -65,8 +65,16 @@ final class AccountModel {
         }
     }
 
-    /// Paired companion address, without its credential (which stays in Keychain).
-    var anisetteURL: String = UserDefaults.standard.string(forKey: "anisetteURL") ?? "" {
+    /// The anisette server a new install signs in through, so Apparition works with no computer
+    /// to pair with. It reports a Mac, and sign-in claims a Mac to match.
+    nonisolated static let defaultAnisetteURL = "https://mac-ani.jkcoxson.com"
+
+    /// A paired companion's address (without its credential, which stays in Keychain), or an
+    /// anisette server's https address. Empty or never set: the default server.
+    var anisetteURL: String = {
+        let stored = UserDefaults.standard.string(forKey: "anisetteURL") ?? ""
+        return stored.isEmpty ? AccountModel.defaultAnisetteURL : stored
+    }() {
         didSet {
             UserDefaults.standard.set(anisetteURL, forKey: "anisetteURL")
             if anisetteURL != oldValue {
@@ -80,6 +88,18 @@ final class AccountModel {
         return address.scheme == "apparition-anisette"
             && address.queryItems?.contains(URLQueryItem(name: "relay", value: "1")) == true
     }
+
+    /// An anisette server's own address rather than a companion: sign-in reaches Apple directly.
+    var usesAnisetteServer: Bool { Self.isAnisetteServer(anisetteURL) }
+
+    nonisolated static func isAnisetteServer(_ address: String) -> Bool {
+        guard let url = URLComponents(string: address.trimmingCharacters(in: .whitespaces)),
+              let host = url.host, !host.isEmpty else { return false }
+        return url.scheme == "https" || url.scheme == "http"
+    }
+
+    /// Something to sign in through: a paired companion or an anisette server.
+    var hasAnisette: Bool { hasSecureCompanion || usesAnisetteServer }
 
     /// Told when the address changes, so the Library can drop failures that blamed the old one.
     @ObservationIgnored var anisetteChanged: (() -> Void)?
@@ -132,8 +152,8 @@ final class AccountModel {
     /// The person signs in with what they typed. Apple's 2FA step shows as a prompt (`twoFactor`).
     func signIn(email: String, password: String) async {
         guard !busy else { return }
-        guard !anisetteURL.isEmpty else {
-            lastError = "Use Find Companion and pair with your computer before signing in."
+        guard hasAnisette else {
+            lastError = "Set an anisette server (Setup > Apple ID), or pair with your computer, before signing in."
             return
         }
         _ = await login(email: email, password: password, attended: true)
@@ -190,8 +210,12 @@ final class AccountModel {
                 lastError = "Couldn't connect to the paired computer: \(error.localizedDescription)"
                 return false
             }
+        } else if Self.isAnisetteServer(configuredAnisette) {
+            // An anisette server only supplies the anisette headers; Apple is reached directly.
+            anisette = configuredAnisette.trimmingCharacters(in: .whitespaces)
+            appleProxy = ""
         } else {
-            lastError = "Choose Find Companion and pair with an updated Apparition computer to sign in over the encrypted channel."
+            lastError = "Set an anisette server (Setup > Apple ID), or pair with your computer, to sign in."
             return false
         }
         // DeveloperSession retains this transport for later signing requests.

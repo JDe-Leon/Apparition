@@ -1,6 +1,7 @@
 import DebugTrace
 import RAVEUI
 import SwiftUI
+import UniformTypeIdentifiers
 
 private let log = DebugLogger(subsystem: Bundle.main.bundleIdentifier ?? "Apparition", category: "Setup")
 
@@ -16,7 +17,7 @@ struct SetupStatus {
     init(model: ProbeModel, account: AccountModel, pairedUDID: String?) {
         companion = model.routeChosen
         paired = model.hasPairingFile && pairedUDID != nil && model.pairingProblem == nil
-        anisette = account.hasSecureCompanion
+        anisette = account.hasAnisette
         // Signed in now, or able to sign in unattended with the remembered password (not while
         // that waits for the person, after a 2FA code went unentered).
         self.account = account.team != nil || (account.rememberPassword && Keychain.hasPassword && !account.autoSignInPaused)
@@ -210,18 +211,27 @@ struct PairStep: View {
                 Note(text: "Not paired yet. Installing Apparition from a computer pairs it; for the copy already here, run apparition pair, then apparition pairing hand-off.", kind: .info)
             }
             #else
-            // iPhone and iPad have no Remote Devices screen to pair from: a computer pairs over
-            // usbmuxd and hands Apparition its record, when it installs it or on its own.
+            // iOS 27 lets a device pair with an app on itself, from Settings > Developer Mode
+            // (SelfPairing). Below that it can't, so the pairing comes as a file: from another
+            // tool on the device (SideInstaller, StikDebug), another iPhone (SideInstaller's Side
+            // by Side) or a computer.
+            if SelfPairing.isAvailable {
+                SelfPairingPanel(model: model)
+            }
             VStack(alignment: .leading, spacing: 8) {
-                Text("1. On a computer, open the Apparition desktop app and pair, or run apparition pair --usb. The first time, connect this \(ThisDevice.noun) with a cable and tap Trust; once it trusts the computer, Wi-Fi is enough.")
-                Text("2. Give Apparition the pairing: installing Apparition from the computer does it, or run apparition pairing hand-off for the copy already here.")
-                Text("3. Confirm the identity here.")
+                Text(SelfPairing.isAvailable ? "Or import a pairing file:" : "Import a pairing file:")
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                Text("One from SideInstaller (Pairing > Export), StikDebug, iLoader or idevice_pair works, or the one the Apparition desktop app makes. Pick it here, share it to Apparition, or put it in Files > Apparition.")
                 Text("Apparition keeps a copy of the pairing in this \(ThisDevice.noun)'s Keychain, so reinstalling Apparition doesn't lose it.")
                     .font(.callout)
             }
             .foregroundStyle(.secondary)
             if !model.hasPairingFile {
-                Note(text: "Not paired yet: installs, refreshes and JIT need the pairing from a computer (steps 1 and 2).", kind: .info)
+                Note(text: "Not paired yet: installs, refreshes and JIT need a pairing.", kind: .info)
+            }
+            if let importNote {
+                Note(text: importNote.text, kind: importNote.failed ? .error : .success)
             }
             #endif
 
@@ -243,6 +253,16 @@ struct PairStep: View {
                 .disabled(model.busy || !model.routeChosen || model.selfManualPairingPort == nil)
                 #endif
 
+                #if os(iOS)
+                Button {
+                    importing = true
+                } label: {
+                    Label("Import Pairing File…", systemImage: "doc.badge.plus")
+                }
+                .buttonStyle(.bordered)
+                .disabled(model.busy)
+                #endif
+
                 Button("Confirm Identity") {
                     Task { await model.identify(host: model.defaultTunnelHost, port: model.defaultTunnelPort) }
                 }
@@ -260,7 +280,33 @@ struct PairStep: View {
         .onAppear {
             if model.advertised.isEmpty { model.startBrowsing() }
         }
+        #if os(iOS)
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.item]) { result in
+            switch result {
+            case .success(let url): importPairing(from: url)
+            case .failure(let error): importNote = (error.localizedDescription, true)
+            }
+        }
+        #endif
     }
+
+    #if os(iOS)
+    @State private var importing = false
+    @State private var importNote: (text: String, failed: Bool)?
+
+    private func importPairing(from url: URL) {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let found = try PairingRecord.importFile(Data(contentsOf: url))
+            importNote = ("Imported \(found.description). Checking it with this \(ThisDevice.noun)…", false)
+            model.refreshPairing()
+            Task { await model.identify(host: model.defaultTunnelHost, port: model.defaultTunnelPort) }
+        } catch {
+            importNote = ("\(error)", true)
+        }
+    }
+    #endif
 
     @ViewBuilder
     private var serviceStatus: some View {
@@ -308,7 +354,7 @@ struct AppleIDStep: View {
                             Task { await account.signInWithRememberedPassword(byPerson: true) }
                         }
                         .buttonStyle(.borderedProminent)
-                        .disabled(account.busy || !account.hasSecureCompanion)
+                        .disabled(account.busy || !account.hasAnisette)
                     } else {
                         Note(text: "Your password is remembered on this \(ThisDevice.noun), so refreshes sign in on their own. Sign in now to check it.", kind: .success)
                     }
@@ -335,6 +381,7 @@ struct AppleIDStep: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
+            AnisetteServerField(account: account)
             Note(text: "Apple IDs protected with security keys can't sign in here: Apple then asks for the key, which Apparition can't answer on the \(ThisDevice.noun). Use an Apple ID without security keys (a free one works).")
         }
         .onAppear { if email.isEmpty { email = account.lastAppleID ?? "" } }
@@ -368,7 +415,7 @@ struct AppleIDStep: View {
             .frame(maxWidth: 620)
             Button("Sign In", action: signIn)
                 .buttonStyle(.borderedProminent)
-                .disabled(account.busy || email.isEmpty || password.isEmpty || !account.hasSecureCompanion)
+                .disabled(account.busy || email.isEmpty || password.isEmpty || !account.hasAnisette)
         }
     }
 
@@ -380,3 +427,110 @@ struct AppleIDStep: View {
         Task { await account.signIn(email: address, password: secret) }
     }
 }
+
+/// Where sign-in gets its anisette data: the default server, another anisette v3 server's
+/// address, or a paired computer (Connection). Kept editable in case a server goes away.
+struct AnisetteServerField: View {
+    let account: AccountModel
+
+    @State private var draft = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Anisette server").font(.headline)
+            if account.hasSecureCompanion {
+                Text("Signing in through your paired computer. Enter a server's address to use it instead.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("Apple's sign-in needs anisette data. Apparition gets it from this server; your Apple ID and password never go to it.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            TextField(AccountModel.defaultAnisetteURL, text: $draft)
+                .keyboardType(.URL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .roundedFieldStyle()
+                .frame(maxWidth: 420)
+                .onSubmit(save)
+            HStack(spacing: 12) {
+                Button("Use This Server", action: save)
+                    .buttonStyle(.bordered)
+                    .disabled(account.busy || !AccountModel.isAnisetteServer(draft) || draft.trimmingCharacters(in: .whitespaces) == account.anisetteURL)
+                Button("Default") {
+                    draft = AccountModel.defaultAnisetteURL
+                    save()
+                }
+                .buttonStyle(.borderless)
+                .disabled(account.busy || account.anisetteURL == AccountModel.defaultAnisetteURL)
+            }
+            .focusRow()
+            if !draft.isEmpty, !AccountModel.isAnisetteServer(draft) {
+                Note(text: "Enter the server's full address, starting with https://.", kind: .warning)
+            }
+        }
+        .onAppear { draft = account.usesAnisetteServer ? account.anisetteURL : "" }
+    }
+
+    private func save() {
+        let address = draft.trimmingCharacters(in: .whitespaces)
+        guard AccountModel.isAnisetteServer(address) else { return }
+        account.anisetteURL = address
+    }
+}
+
+#if os(iOS)
+/// Pairing this iPhone or iPad with Apparition from its own Settings (iOS 27 and later).
+struct SelfPairingPanel: View {
+    let model: ProbeModel
+    @State private var pairing = SelfPairing.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Pair this \(ThisDevice.noun), no computer needed:").font(.headline)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("1. Tap Start Pairing, and allow Local Network, notifications and location if asked (location only keeps Apparition running while you're in Settings; it's never read).")
+                Text("2. Open Settings > Privacy & Security > Developer Mode, scroll to the bottom and tap Pair with Apparition.")
+                Text("3. Enter this \(ThisDevice.noun)'s passcode, then the 6-digit code Apparition shows (it also arrives as a notification).")
+                Text("4. Come back here. Connect LocalDevVPN so Apparition can confirm the pairing.")
+            }
+            .foregroundStyle(.secondary)
+            HStack(spacing: 12) {
+                if pairing.running {
+                    Button("Stop Pairing", role: .destructive) { pairing.cancel() }
+                        .buttonStyle(.bordered)
+                    ProgressView()
+                } else {
+                    Button {
+                        Task {
+                            await pairing.start { _, _ in
+                                model.refreshPairing()
+                                Task { _ = await model.identify(host: model.defaultTunnelHost, port: model.defaultTunnelPort) }
+                            }
+                        }
+                    } label: {
+                        Label(model.hasPairingFile ? "Pair Again" : "Start Pairing", systemImage: "link.badge.plus")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.busy)
+                }
+            }
+            switch pairing.state {
+            case .idle: EmptyView()
+            case .waiting:
+                Note(text: "Waiting for Settings: tap Pair with Apparition under Privacy & Security > Developer Mode.", kind: .info)
+            case .code(let code):
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Code for Settings").font(.callout).foregroundStyle(.secondary)
+                    Text(code).font(.system(size: 40, weight: .bold, design: .monospaced))
+                }
+            case .paired(let name):
+                Note(text: "Paired with \(name).", kind: .success)
+            case .failed(let error):
+                Note(text: error, kind: .error)
+            }
+        }
+    }
+}
+#endif

@@ -151,6 +151,11 @@ struct RootView: View {
                     // An .ipa or .deb from Files or Safari's share sheet: the library offers to install it.
                     tab = .library
                     Task { await library.receiveAppFile(url) }
+                } else if PairingRecord.looksLikePairingFile(url), let found = Self.importPairing(url) {
+                    // A pairing file shared or opened here (SideInstaller's Export, Files).
+                    _ = found
+                    model.refreshPairing()
+                    Task { _ = await model.identify(host: model.defaultTunnelHost, port: model.defaultTunnelPort) }
                 } else {
                     Task { await library.signing.receive(url) }
                 }
@@ -451,5 +456,16 @@ private struct JITAlerts: ViewModifier {
             } message: { request in
                 Text(LibraryModel.JITRequest.message(request, managed: library.isManaged(request.bundleId)))
             }
+    }
+}
+
+extension RootView {
+    /// Imports a pairing file opened in or shared to Apparition. Nil when it isn't one, so the
+    /// signing inbox can try it (a plist can be a certificate's or a profile's companion too).
+    static func importPairing(_ url: URL) -> PairingRecord.Imported? {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? PairingRecord.importFile(data)
     }
 }

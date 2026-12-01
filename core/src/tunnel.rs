@@ -267,3 +267,64 @@ pub unsafe extern "C" fn apparition_pair_relay(
         Ok(json!({}))
     })())
 }
+
+/// Opens the CoreDeviceProxy tunnel with a lockdown pair record, the kind iLoader, StikDebug,
+/// jitterbugpair and SideInstaller's Side by Side make. Below iOS 27 a device can't pair with
+/// itself, and these files are the ones people already have; through LocalDevVPN, lockdownd
+/// takes them up to iOS 26.3 (from 26.4 on it hangs up on them, and a RemotePairing record is
+/// needed). The tunnel then serves RSD as the RemotePairing one does, so everything after it is
+/// the same.
+pub(crate) async fn open_lockdown(host: std::net::IpAddr, record: &[u8]) -> Result<(idevice::tcp::handle::AdapterHandle, RsdHandshake), Report> {
+    use idevice::IdeviceService as _;
+    use idevice::core_device_proxy::CoreDeviceProxy;
+    use idevice::pairing_file::PairingFile;
+    use idevice::provider::TcpProvider;
+
+    let pairing_file = PairingFile::from_bytes(record).context("reading the lockdown pair record")?;
+    let provider = TcpProvider { addr: host, scope_id: None, pairing_file, label: "Apparition".into() };
+    let proxy = step("the lockdown tunnel", CoreDeviceProxy::connect(&provider)).await??;
+    let rsd_port = proxy.tunnel_info().server_rsd_port;
+    let mut adapter = proxy.create_software_tunnel()?.to_async_handle();
+    let rsd = step("the service list", adapter.connect(rsd_port)).await?.map_err(|e| IdeviceError::InternalError(format!("{e}")))?;
+    let handshake = step("the service list", RsdHandshake::new(rsd)).await??;
+    Ok((adapter, handshake))
+}
+
+/// Opens the tunnel at `device_host` (LocalDevVPN's 10.7.0.1) with a lockdown pair record
+/// (`record`, `record_len` bytes of plist) instead of a RemotePairing one. Fills the same handles
+/// as `apparition_tunnel_create`. Returns `{ok}` or `{ok: false, error}`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn apparition_tunnel_create_lockdown(
+    device_host: *const c_char,
+    record: *const u8,
+    record_len: usize,
+    out_adapter: *mut *mut AdapterHandle,
+    out_handshake: *mut *mut RsdHandshakeHandle,
+) -> *mut c_char {
+    reply((|| {
+        if record.is_null() || record_len == 0 || out_adapter.is_null() || out_handshake.is_null() {
+            bail!("missing argument");
+        }
+        let host: std::net::IpAddr = unsafe { text(device_host) }?.parse()?;
+        let record = unsafe { std::slice::from_raw_parts(record, record_len) }.to_vec();
+        let (adapter, handshake) = runtime().block_on(crate::stop::stoppable(async move { open_lockdown(host, &record).await }))?;
+        unsafe {
+            *out_adapter = Box::into_raw(Box::new(AdapterHandle(adapter)));
+            *out_handshake = Box::into_raw(Box::new(RsdHandshakeHandle(handshake)));
+        }
+        Ok(json!({}))
+    })())
+}
+
+/// Whether `record` (`record_len` bytes) is a lockdown pair record idevice can read. `{ok}`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn apparition_lockdown_record_check(record: *const u8, record_len: usize) -> *mut c_char {
+    reply((|| {
+        if record.is_null() || record_len == 0 {
+            bail!("missing argument");
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(record, record_len) };
+        idevice::pairing_file::PairingFile::from_bytes(bytes).context("not a lockdown pair record")?;
+        Ok(json!({}))
+    })())
+}

@@ -104,8 +104,18 @@ enum IDevice {
                               _ body: (OpaquePointer?, OpaquePointer?) throws -> T) throws -> T {
         var adapter: OpaquePointer?
         var handshake: OpaquePointer?
-        let reply = AccountModel.call(apparition_tunnel_create(target.host, target.port, target.relay, hostname, file.handle,
-                                                           pin, context, &adapter, &handshake))
+        let reply: [String: Any]
+        if target.relay == nil, pin == nil, let record = PairingRecord.lockdownRecordInUse() {
+            // No RemotePairing record, only a lockdown one (below iOS 27 a device can't pair with
+            // itself): lockdownd on the same address opens the CoreDeviceProxy tunnel instead.
+            reply = record.withUnsafeBytes { bytes in
+                AccountModel.call(apparition_tunnel_create_lockdown(target.host, bytes.bindMemory(to: UInt8.self).baseAddress,
+                                                                    bytes.count, &adapter, &handshake))
+            }
+        } else {
+            reply = AccountModel.call(apparition_tunnel_create(target.host, target.port, target.relay, hostname, file.handle,
+                                                               pin, context, &adapter, &handshake))
+        }
         defer {
             if let handshake { rsd_handshake_free(handshake) }
             if let adapter { adapter_free(adapter) }

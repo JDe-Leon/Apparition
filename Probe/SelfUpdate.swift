@@ -57,7 +57,20 @@ enum SelfUpdate {
 
     // MARK: Calls
 
+    /// Where the group's builds are published. This copy never updates from the official release
+    /// site: its update would replace the group's changes (built-in anisette server, pairing on
+    /// the device, the disk image mounted without asking) with upstream Apparition.
+    static let groupReleases = "https://github.com/JDe-Leon/Apparition/releases/tag/group-latest"
+
+    static var groupBuildNote: String {
+        "This is the group's build of Apparition, so it doesn't update from apparition.illixion.com. New versions are at \(groupReleases); install one over this copy with SideInstaller or your usual sideloader. Refreshing still works as always."
+    }
+
     static func latest() async throws -> Latest {
+        throw Failure(description: groupBuildNote)
+    }
+
+    static func officialLatest() async throws -> Latest {
         let (site, signers) = (Self.site, Self.signers)
         let reply = await Task.detached {
             AccountModel.call(apparition_release_latest(site, signers, platform))
@@ -73,6 +86,10 @@ enum SelfUpdate {
     /// Downloads, verifies and unpacks the latest release's app, then checks that the bundle
     /// is the release it claims to be.
     static func download() async throws -> Downloaded {
+        throw Failure(description: groupBuildNote)
+    }
+
+    static func officialDownload() async throws -> Downloaded {
         let (site, signers) = (Self.site, Self.signers)
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("self-update")
         let reply = await Task.detached {

@@ -4,6 +4,7 @@
 #define APPARITION_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 struct AdapterHandle;
@@ -223,6 +224,22 @@ char *apparition_jit_script_prepare(JitScript *script, unsigned long long addres
 // Ends and frees the session, detaching if still attached: {ok, pid, events, preparedBytes, detached, ended}.
 char *apparition_jit_script_close(JitScript *script);
 
+// Pairs this device with Apparition from its own Settings (iOS 27+: Privacy & Security > Developer
+// Mode > Pair with <name>). Listens, calls ready(context, port, identifier, txt_json) with what to
+// advertise as _remotepairing-pairable-host._tcp, calls code(context, code) with the 6-digit code
+// to show once the device connects, and writes the RemotePairing record to out_path. Blocks until
+// paired, failed or apparition_self_pair_cancel. {ok, udid, name, model}.
+char *apparition_self_pair_run(const char *name, const char *sending_host, const char *out_path,
+                               void (*ready)(void *context, unsigned short port, const char *identifier, const char *txt_json),
+                               void (*code)(void *context, const char *code), void *context);
+void apparition_self_pair_cancel(void);
+// Opens the CoreDeviceProxy tunnel at device_host (LocalDevVPN's 10.7.0.1) with a lockdown pair
+// record (iLoader, StikDebug, jitterbugpair, SideInstaller): record_len bytes of plist. Works through
+// LocalDevVPN up to iOS 26.3. Fills the same handles as apparition_tunnel_create. {ok}.
+char *apparition_tunnel_create_lockdown(const char *device_host, const unsigned char *record, size_t record_len,
+                                        struct AdapterHandle **out_adapter, struct RsdHandshakeHandle **out_handshake);
+// Whether record is a lockdown pair record that can be read. {ok}.
+char *apparition_lockdown_record_check(const unsigned char *record, size_t record_len);
 // Opens the RemotePairing tunnel at device_host:device_port, or, when relay ("ip:port") is
 // non-null, through a companion (Apparition on a computer) that connects back to this device (device_host is
 // then ignored). Fills the same handles as idevice's tunnel_create_rppairing; free them with

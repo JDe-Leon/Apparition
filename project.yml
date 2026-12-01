@@ -153,6 +153,7 @@ targets:
         NSBonjourServices:
           - _remotepairing._tcp
           - _remotepairing-manual-pairing._tcp
+          - _remotepairing-pairable-host._tcp
           - _apparition._tcp
           - _apparition-key._tcp
           - _ravedebug._tcp

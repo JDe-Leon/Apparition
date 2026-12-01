@@ -1,0 +1,48 @@
+# Apparition, group build
+
+This branch (`group`) is [Apparition](https://github.com/illixion/Apparition) 1.1.1 (MIT) with the
+changes below, so it can be installed and kept running with no computer where iOS allows it.
+
+| Change | Where |
+|---|---|
+| Mounts the Developer Disk Image before JIT, without asking (upstream asks before downloading it) | `core/src/ddi.rs`, `Probe/DeveloperDiskImage.swift` |
+| Signs in through an anisette server by default (`https://mac-ani.jkcoxson.com`), changeable in Setup > Apple ID | `Probe/AccountModel.swift`, `Probe/UI/SetupView.swift` |
+| Pairs with itself from Settings on iOS 27 and later | `core/src/selfpair.rs`, `Probe/SelfPairing.swift` |
+| Imports pairing files from other tools: RemotePairing records, and lockdown pair records (iLoader, StikDebug, SideInstaller), which work up to iOS 26.3 | `Probe/PairingRecord.swift`, `core/src/tunnel.rs` |
+| Doesn't offer upstream's releases as updates (they'd replace these changes) | `Probe/SelfUpdate.swift` |
+| Builds the IPA on GitHub Actions and publishes it at a fixed link | `.github/workflows/group-ipa.yml` |
+
+## Install
+
+The IPA: https://github.com/JDe-Leon/Apparition/releases/download/group-latest/Apparition-Group.ipa
+
+**With SideInstaller (no computer on iOS 27+):** open
+<https://sideinstaller.net/open.html?url=https%3A%2F%2Fgithub.com%2FJDe-Leon%2FApparition%2Freleases%2Fdownload%2Fgroup-latest%2FApparition-Group.ipa>
+on the iPhone and let SideInstaller install it. Or any sideloader (Sideloadly, SideStore, AltStore).
+
+Then, in Apparition:
+
+1. **Connection:** install LocalDevVPN from the App Store, connect it, and choose Local VPN.
+2. **Pairing:**
+   - **iOS 27 and later:** Start Pairing, then Settings > Privacy & Security > Developer Mode >
+     Pair with Apparition, and type the code Apparition shows.
+   - **iOS 17.4 to 26.3:** Import Pairing File. SideInstaller's (Pairing > Export), StikDebug's,
+     iLoader's or idevice_pair's works. A friend's iPhone can make one with SideInstaller's Side by
+     Side, with no computer. Sharing the file to Apparition, or dropping it in Files > Apparition,
+     works too.
+   - **iOS 26.4 to 26.x:** the device refuses lockdown pairing files through LocalDevVPN, and can't
+     pair with itself yet, so it needs a RemotePairing file from a computer (idevice_pair's Remote
+     pairing, or the Apparition desktop app), or an update to iOS 27.
+3. **Apple ID:** sign in, with Remember password on so refreshes run on their own. The anisette
+   server is already set; change it under the sign-in form if it ever stops working.
+
+Apparition then refreshes itself and the apps it installed, and Launch with JIT mounts the disk
+image when a restart has unmounted it.
+
+## Updating
+
+Pushing to `group` rebuilds and replaces the `group-latest` release. Install the new IPA over the
+old one with SideInstaller (or your sideloader); Apparition's data and pairing stay.
+
+To bring in upstream changes: `git fetch origin && git merge origin/main`, then check the files in
+the table above.

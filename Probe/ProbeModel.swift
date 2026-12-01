@@ -421,7 +421,7 @@ final class ProbeModel {
     /// computer may have handed a new one over) and around every action that needs it.
     func refreshPairing() {
         pairingProblem = PairingRecord.sync()
-        hasPairingFile = PairingRecord.exists
+        hasPairingFile = PairingRecord.usable
     }
 
     func pair(host: String, port: Int) async {
@@ -820,7 +820,7 @@ final class ProbeModel {
         let box = Unmanaged.passUnretained(pinBox).toOpaque()
         let outcome: Result<(@Sendable (inout Attempt) -> Void), Error> = await Task.detached {
             Result {
-                if needsPairing && !FileManager.default.fileExists(atPath: url.path) { throw PairingMissing() }
+                if needsPairing && !PairingRecord.usable { throw PairingMissing() }
                 let file = try FileManager.default.fileExists(atPath: url.path)
                     ? IDevice.PairingFile.load(Data(contentsOf: url))
                     : IDevice.PairingFile.generate(hostname: Self.hostname)
