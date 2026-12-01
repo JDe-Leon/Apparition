@@ -576,9 +576,21 @@ struct LibraryView: View {
                         TitleWithBadge(title: "Apparition") {
                             StatusPill(text: "This app", systemImage: "sparkles", tint: .accentColor)
                         }
-                        Text(["Version \(SelfUpdate.currentVersion)", me.teamName, me.teamId.map { "Team \($0)" }].compactMap { $0 }.joined(separator: " · "))
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
+                        if sizeClass == .compact {
+                            // Version, then who signs it: two short lines, not three broken ones.
+                            Text("Version \(SelfUpdate.currentVersion)")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                            Text([me.teamName, me.teamId.map { "Team \($0)" }].compactMap { $0 }.joined(separator: " · "))
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        } else {
+                            Text(["Version \(SelfUpdate.currentVersion)", me.teamName, me.teamId.map { "Team \($0)" }].compactMap { $0 }.joined(separator: " · "))
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
                         TimelineView(.periodic(from: .now, by: 60)) { _ in
                             selfExpiryPill(me)
                         }
@@ -588,7 +600,7 @@ struct LibraryView: View {
                 if library.selfRecord.pending != nil && !library.busy {
                     Note(text: "The refreshed copy is ready. Close Apparition to apply it, then open it again.", kind: .info)
                 } else if let error = library.selfRecord.lastError {
-                    Note(text: error, kind: .error).lineLimit(4)
+                    ExpandableNote(text: error)
                     FailureAge(at: library.selfRecord.lastErrorAt)
                 } else if let signed = Date.iso(library.selfRecord.signedAt) {
                     Note(text: "Refreshed itself \(signed.relativeToNow)" + (library.selfRecord.signedWith.map { " with \($0)" } ?? ""), kind: .success)
@@ -612,7 +624,7 @@ struct LibraryView: View {
                     }
                 }
                 Text("Refreshes itself with \(library.signing.signerName(library.selfSigner)) once due, after the other apps. It never looks for a newer Apparition on its own: Check for Update asks, and so does the Refresh Apps shortcut's Check for Updates option. The update applies the next time Apparition closes.")
-                    .font(.callout)
+                    .font(sizeClass == .compact ? .footnote : .callout)
                     .foregroundStyle(.secondary)
                 HStack(spacing: 12) {
                     if let update = library.availableUpdate {
@@ -708,8 +720,7 @@ struct LibraryView: View {
     @ViewBuilder
     private func result(_ app: LibraryModel.InstalledApp) -> some View {
         if let error = app.lastError {
-            Note(text: error, kind: .error)
-                .lineLimit(4)
+            ExpandableNote(text: error)
             FailureAge(at: app.lastErrorAt)
             if DeveloperSlots.isSlotError(error) {
                 SlotErrorActions(account: account, library: library, error: error, onSetup: onSetup) {

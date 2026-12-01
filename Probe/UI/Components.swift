@@ -366,9 +366,36 @@ struct StopButton: View {
 private struct PagePadding: ViewModifier {
     let regular: CGFloat
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     func body(content: Content) -> some View {
-        content.padding(sizeClass == .compact ? 16 : regular)
+        content
+            .padding(sizeClass == .compact ? 16 : regular)
+            // A phone's narrow page: text one size smaller, as the iPad's wide cards lay out the
+            // same words in fewer lines. Only at the default size or smaller, so a larger text
+            // size someone chose is kept.
+            .environment(\.dynamicTypeSize, sizeClass == .compact && typeSize <= .large ? .medium : typeSize)
+    }
+}
+
+/// A note that may be long (an error with its causes): a few lines, and Show More for the rest.
+struct ExpandableNote: View {
+    let text: String
+    var kind: Note.Kind = .error
+    var lines = 4
+    @State private var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Note(text: text, kind: kind)
+                .lineLimit(expanded ? nil : lines)
+            if text.count > lines * 36 {
+                Button(expanded ? "Show Less" : "Show More") { expanded.toggle() }
+                    .font(.footnote.weight(.semibold))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Color.accentColor)
+            }
+        }
     }
 }
 
