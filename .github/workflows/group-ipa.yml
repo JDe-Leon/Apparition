@@ -19,7 +19,14 @@ concurrency:
 
 jobs:
   ipa:
-    runs-on: macos-latest
+    # Several images at once: GitHub's macOS runners are often short of capacity, and a job
+    # that gets none is cancelled after 15 minutes. Each that builds keeps its IPA as an
+    # artifact; only the publish job below touches the release, with the first one.
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-latest, macos-26, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -85,10 +92,12 @@ jobs:
         run: |
           grep -E "error:" build/xcodebuild.log | sort -u > build/errors.txt || true
           cat build/errors.txt | tee -a "$GITHUB_STEP_SUMMARY"
+          # As annotations too, which the run's page and API show without downloading anything.
+          head -40 build/errors.txt | while IFS= read -r line; do echo "::error::$line"; done
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: build-errors
+          name: build-errors-${{ matrix.runner }}
           path: |
             Apparition/build/errors.txt
             Apparition/build/xcodebuild.log
@@ -104,19 +113,33 @@ jobs:
           (cd build/ipa && zip -qryX ../Apparition-Group.ipa Payload)
       - uses: actions/upload-artifact@v4
         with:
-          name: Apparition-Group-ipa
+          name: Apparition-Group-ipa-${{ matrix.runner }}
           path: Apparition/build/Apparition-Group.ipa
           if-no-files-found: error
 
-      - name: Publish as the group-latest release
-        working-directory: Apparition
+  publish:
+    # After every build has finished or given up, whichever runners got capacity.
+    needs: ipa
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Apparition-Group-ipa-*
+          path: ipas
+      - name: Publish the first IPA as the group-latest release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          notes="Built from $(git rev-parse --short HEAD) on $(date -u +%Y-%m-%d). Install with SideInstaller: https://sideinstaller.net/open.html?url=https%3A%2F%2Fgithub.com%2F${GITHUB_REPOSITORY%%/*}%2F${GITHUB_REPOSITORY##*/}%2Freleases%2Fdownload%2Fgroup-latest%2FApparition-Group.ipa"
+          ipa="$(find ipas -name Apparition-Group.ipa | sort | head -1)"
+          [[ -n "$ipa" ]] || { echo "::error::no runner built the IPA"; exit 1; }
+          echo "publishing $ipa"
+          cp "$ipa" Apparition-Group.ipa
+          notes="Built from ${GITHUB_SHA::7} on $(date -u +%Y-%m-%d). Install with SideInstaller: https://sideinstaller.net/open.html?url=https%3A%2F%2Fgithub.com%2F${GITHUB_REPOSITORY%%/*}%2F${GITHUB_REPOSITORY##*/}%2Freleases%2Fdownload%2Fgroup-latest%2FApparition-Group.ipa"
           if gh release view group-latest >/dev/null 2>&1; then
-            gh release upload group-latest build/Apparition-Group.ipa --clobber
+            gh release upload group-latest Apparition-Group.ipa --clobber
             gh release edit group-latest --notes "$notes" --target "$GITHUB_SHA"
           else
-            gh release create group-latest build/Apparition-Group.ipa --title "Apparition (group build)" --notes "$notes" --target "$GITHUB_SHA" --prerelease
+            gh release create group-latest Apparition-Group.ipa --title "Apparition (group build)" --notes "$notes" --target "$GITHUB_SHA" --prerelease
           fi
