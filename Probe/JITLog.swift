@@ -1,3 +1,4 @@
+import DebugTrace
 import Foundation
 
 /// Each JIT session's log, as a file in Documents/JIT Logs (On My iPhone > Apparition in the
