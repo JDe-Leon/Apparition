@@ -297,6 +297,10 @@ pub async fn serve(
     let mut last_fault: Option<(u64, u64)> = None;
     let mut fault_repeats = 0u32;
     let mut counts = Counts::default();
+    // Every page a Frida page plan blessed, as (start, pages), and debugserver's numbers for
+    // the fault registers (far, esr), looked up at the first fault worth explaining.
+    let mut blessed: Vec<(u64, u64)> = Vec::new();
+    let mut fault_registers: Option<Option<(u32, u32)>> = None;
     let deadline = (wait_seconds > 0).then(|| Duration::from_secs(wait_seconds as u64));
     let ended = loop {
         gdb.proxy.send_raw(&Gdb::frame(&resume)).await?;
@@ -354,7 +358,18 @@ pub async fn serve(
             let signo = medata.get(1).copied().filter(|s| (1..=31).contains(s)).unwrap_or(0) as u8;
             counts.signals += 1;
             if counts.signals <= 4 || milestone(counts.signals) {
-                events.log(format!("signal {signo} stopped here; passing it on ({} so far)", counts.signals));
+                // A fault's signal (SIGBUS, SIGSEGV, SIGILL): say where, and whether it's in a
+                // page a Frida page plan blessed, which tells a blessing TXM didn't take from a
+                // fault elsewhere.
+                let place = if matches!(signo, 4 | 10 | 11) {
+                    if fault_registers.is_none() {
+                        fault_registers = Some(gdb.fault_registers().await);
+                    }
+                    gdb.describe_fault(thread, fault_registers.flatten(), &blessed).await
+                } else {
+                    String::new()
+                };
+                events.log(format!("signal {signo} stopped here{place}; passing it on ({} so far)", counts.signals));
             }
             if signo != 0 {
                 resume = continue_with(signo, thread);
@@ -477,18 +492,23 @@ pub async fn serve(
                 served = true;
                 let (buffer, length) = (gdb.register(5, thread).await?, gdb.register(4, thread).await?);
                 let t = Instant::now();
-                let blessed = gdb.bless_page_plan(buffer, length).await;
-                let reply = if blessed.is_ok() { 0x1337 } else { 0 };
+                let plan = gdb.bless_page_plan(buffer, length).await;
+                let reply = if plan.is_ok() { 0x1337 } else { 0 };
                 gdb.set_register(0, thread, reply).await?;
                 gdb.set_register(PC, thread, pc + 4).await?;
                 counts.page_plans += 1;
-                match blessed {
-                    Ok((blocks, pages)) => {
-                        prepared_bytes += pages as u64 * PAGE;
+                match plan {
+                    Ok(blocks) => {
+                        let pages: u64 = blocks.iter().map(|(_, n)| n).sum();
+                        prepared_bytes += pages * PAGE;
                         if counts.page_plans <= 8 || milestone(counts.page_plans) {
-                            events.log(format!("Frida page plan: blessed {pages} pages in {blocks} blocks in {:.3}s ({} so far)",
+                            let ranges: Vec<String> = blocks.iter().take(4)
+                                .map(|(start, n)| format!("{start:#x}+{n}p")).collect();
+                            events.log(format!("Frida page plan: blessed {pages} pages in {} blocks ({}{}) in {:.3}s ({} so far)",
+                                               blocks.len(), ranges.join(" "), if blocks.len() > 4 { " …" } else { "" },
                                                t.elapsed().as_secs_f64(), counts.page_plans));
                         }
+                        blessed.extend(blocks);
                     }
                     Err(error) => events.log(format!("Frida page plan ({length} bytes at {buffer:#x}) refused: {error}")),
                 }
@@ -792,8 +812,8 @@ impl Gdb {
     /// u32 n_blocks, then per block u64 start (page aligned), u32 n_pages and one byte per page,
     /// sampled from the page's last byte when its index in the block is even, else its first.
     /// So pages 2k and 2k+1 meet at one 2-byte write. Each byte is written back as it was.
-    /// Returns (blocks, pages).
-    async fn bless_page_plan(&mut self, buffer: u64, length: u64) -> Result<(usize, usize), Report> {
+    /// Returns the blocks blessed, as (start, pages).
+    async fn bless_page_plan(&mut self, buffer: u64, length: u64) -> Result<Vec<(u64, u64)>, Report> {
         if buffer == 0 || length < 4 || length > (4 << 20) {
             bail!("refusing a page plan of {length} bytes at {buffer:#x}");
         }
@@ -821,7 +841,7 @@ impl Gdb {
         let mut at = 0usize;
         let blocks = u32::from_le_bytes(take(&mut at, 4)?.try_into().unwrap()) as usize;
         let mut writes = Vec::new();
-        let mut pages = 0usize;
+        let mut list = Vec::with_capacity(blocks);
         for _ in 0..blocks {
             let start = u64::from_le_bytes(take(&mut at, 8)?.try_into().unwrap());
             let count = u32::from_le_bytes(take(&mut at, 4)?.try_into().unwrap()) as u64;
@@ -842,7 +862,7 @@ impl Gdb {
                     k += 1;
                 }
             }
-            pages += count as usize;
+            list.push((start, count));
         }
         if at != plan.len() {
             bail!("page plan has {} bytes left over", plan.len() - at);
@@ -851,7 +871,47 @@ impl Gdb {
         if let Some(bad) = replies.iter().find(|r| *r != "OK") {
             bail!("memory write refused: {bad}");
         }
-        Ok((blocks, pages))
+        Ok(list)
+    }
+
+    /// debugserver's register numbers for `far` and `esr` (its exception-state registers), from
+    /// qRegisterInfo; None when it doesn't list them.
+    async fn fault_registers(&mut self) -> Option<(u32, u32)> {
+        let (mut far, mut esr) = (None, None);
+        for number in 0..256u32 {
+            let Ok(info) = self.request(&format!("qRegisterInfo{number:x}")).await else { return None };
+            if !info.contains("name:") {
+                break;
+            }
+            if info.split(';').any(|field| field == "name:far") { far = Some(number); }
+            if info.split(';').any(|field| field == "name:esr") { esr = Some(number); }
+            if far.is_some() && esr.is_some() {
+                break;
+            }
+        }
+        Some((far?, esr?))
+    }
+
+    /// " at pc … (lr …), address … (esr …), in/not in a blessed page" for a fault's stop.
+    async fn describe_fault(&mut self, thread: u64, registers: Option<(u32, u32)>, blessed: &[(u64, u64)]) -> String {
+        let pc = self.register(PC, thread).await.ok();
+        let lr = self.register(30, thread).await.ok();
+        let (far, esr) = match registers {
+            Some((far, esr)) => (self.register(far, thread).await.ok(), self.register(esr, thread).await.ok()),
+            None => (None, None),
+        };
+        let hex = |value: Option<u64>| value.map_or("?".to_string(), |v| format!("{v:#x}"));
+        let inside = |address: Option<u64>| address.is_some_and(|a| {
+            let a = a & ((1 << 39) - 1);
+            blessed.iter().any(|(start, pages)| a >= *start && a < start + pages * PAGE)
+        });
+        let verdict = match (inside(pc), inside(far)) {
+            (true, _) => "pc is in a blessed page",
+            (_, true) => "address is in a blessed page",
+            _ if blessed.is_empty() => "nothing blessed yet",
+            _ => "not in any blessed page",
+        };
+        format!(" at pc {} (lr {}), address {} (esr {}), {verdict}", hex(pc), hex(lr), hex(far), hex(esr))
     }
 }
 
