@@ -1678,9 +1678,9 @@ impl JitLog {
     fn reply(&self, result: Result<Value, Report>) -> *mut c_char {
         match &result {
             Ok(value) => self.line(&format!(
-                "end: {}; pid {}, prepared {} bytes in {} requests, {} faults, {} signals passed on",
+                "end: {}; pid {}, prepared {} bytes in {} requests, {} Frida page plans, {} faults, {} signals and {} other traps passed on",
                 value["ended"].as_str().unwrap_or("ended"), value["pid"], value["preparedBytes"],
-                value["prepares"], value["faults"], value["signals"])),
+                value["prepares"], value["pagePlans"], value["faults"], value["signals"], value["traps"])),
             Err(error) => self.line(&format!("end: failed: {error}")),
         }
         reply(result)

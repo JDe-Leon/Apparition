@@ -462,10 +462,45 @@ pub async fn serve(
                     }
                 }
             }
+            // Frida Gum's page plan (gummemory-darwin.c, _gum_page_plan_builder_post): on a
+            // device that enforces debugger mappings it asks the debugger to bless its new code
+            // pages before running them, with x1 = x2 = 1337, x3 = 3, x4 bytes at x5. Answered by
+            // writing each sampled byte back unchanged (a debugger write is what lets TXM run the
+            // page, and the same byte changes nothing), then x0 = 0x1337 for success. Anything
+            // else in x0 makes Gum free the pages and carry on without them, never a crash.
+            Some(0x539)
+                if gdb.register(1, thread).await? == 0x539
+                    && gdb.register(2, thread).await? == 0x539
+                    && gdb.register(3, thread).await? == 3 =>
+            {
+                last_fault = None;
+                served = true;
+                let (buffer, length) = (gdb.register(5, thread).await?, gdb.register(4, thread).await?);
+                let t = Instant::now();
+                let blessed = gdb.bless_page_plan(buffer, length).await;
+                let reply = if blessed.is_ok() { 0x1337 } else { 0 };
+                gdb.set_register(0, thread, reply).await?;
+                gdb.set_register(PC, thread, pc + 4).await?;
+                counts.page_plans += 1;
+                match blessed {
+                    Ok((blocks, pages)) => {
+                        prepared_bytes += pages as u64 * PAGE;
+                        if counts.page_plans <= 8 || milestone(counts.page_plans) {
+                            events.log(format!("Frida page plan: blessed {pages} pages in {blocks} blocks in {:.3}s ({} so far)",
+                                               t.elapsed().as_secs_f64(), counts.page_plans));
+                        }
+                    }
+                    Err(error) => events.log(format!("Frida page plan ({length} bytes at {buffer:#x}) refused: {error}")),
+                }
+            }
             // A trap of the app's own (Swift's runtime checks are brk #1): undebugged it
-            // crashes, so let it. Resuming would only run the BRK again.
+            // crashes, so let it. Resuming would only run the BRK again, unless the app catches
+            // SIGTRAP itself and retries, so a repeat is logged only now and then.
             Some(other) => {
-                events.log(format!("brk #{other:#x} at {pc:#x} isn't a JIT request; passing SIGTRAP (the app crashes)"));
+                counts.traps += 1;
+                if counts.traps <= 8 || milestone(counts.traps) {
+                    events.log(format!("brk #{other:#x} at {pc:#x} isn't a JIT request; passing SIGTRAP ({} so far)", counts.traps));
+                }
                 resume = continue_with(SIGTRAP, thread);
             }
             None => {
@@ -510,12 +545,16 @@ pub async fn serve(
         "prepares": counts.prepares,
         "faults": counts.faults,
         "signals": counts.signals,
+        "pagePlans": counts.page_plans,
+        "traps": counts.traps,
     }))
 }
 
 #[derive(Default)]
 struct Counts {
     prepares: u64,
+    page_plans: u64,
+    traps: u64,
     faults: u64,
     signals: u64,
     resource: u64,
@@ -747,6 +786,72 @@ impl Gdb {
             bail!("memory write refused: {bad}");
         }
         Ok(writes.len())
+    }
+
+    /// Serves a Frida page plan at `buffer` (`length` bytes, in the app):
+    /// u32 n_blocks, then per block u64 start (page aligned), u32 n_pages and one byte per page,
+    /// sampled from the page's last byte when its index in the block is even, else its first.
+    /// So pages 2k and 2k+1 meet at one 2-byte write. Each byte is written back as it was.
+    /// Returns (blocks, pages).
+    async fn bless_page_plan(&mut self, buffer: u64, length: u64) -> Result<(usize, usize), Report> {
+        if buffer == 0 || length < 4 || length > (4 << 20) {
+            bail!("refusing a page plan of {length} bytes at {buffer:#x}");
+        }
+        const CHUNK: u64 = 0x800;
+        let reads: Vec<String> = (0..length.div_ceil(CHUNK))
+            .map(|i| format!("m{:x},{:x}", buffer + i * CHUNK, CHUNK.min(length - i * CHUNK)))
+            .collect();
+        let mut plan = Vec::with_capacity(length as usize);
+        for reply in self.pipeline(&reads).await? {
+            if reply.len() % 2 != 0 || reply.starts_with('E') && reply.len() == 3 {
+                bail!("couldn't read the page plan: {reply}");
+            }
+            for i in (0..reply.len()).step_by(2) {
+                plan.push(u8::from_str_radix(&reply[i..i + 2], 16).map_err(|_| report!("bad memory reply"))?);
+            }
+        }
+        if plan.len() as u64 != length {
+            bail!("read {} of the page plan's {length} bytes", plan.len());
+        }
+        let take = |at: &mut usize, n: usize| -> Result<&[u8], Report> {
+            let bytes = plan.get(*at..*at + n).ok_or_else(|| report!("page plan ends early"))?;
+            *at += n;
+            Ok(bytes)
+        };
+        let mut at = 0usize;
+        let blocks = u32::from_le_bytes(take(&mut at, 4)?.try_into().unwrap()) as usize;
+        let mut writes = Vec::new();
+        let mut pages = 0usize;
+        for _ in 0..blocks {
+            let start = u64::from_le_bytes(take(&mut at, 8)?.try_into().unwrap());
+            let count = u32::from_le_bytes(take(&mut at, 4)?.try_into().unwrap()) as u64;
+            let bytes = take(&mut at, count as usize)?;
+            if start % PAGE != 0 || start == 0 {
+                bail!("page plan block at {start:#x} isn't page aligned");
+            }
+            let mut k = 0u64;
+            while k < count {
+                if k % 2 == 0 && k + 1 < count {
+                    // The last byte of page k and the first of page k+1, side by side.
+                    let address = start + k * PAGE + PAGE - 1;
+                    writes.push(format!("M{address:x},2:{:02x}{:02x}", bytes[k as usize], bytes[k as usize + 1]));
+                    k += 2;
+                } else {
+                    let address = start + k * PAGE + if k % 2 == 0 { PAGE - 1 } else { 0 };
+                    writes.push(format!("M{address:x},1:{:02x}", bytes[k as usize]));
+                    k += 1;
+                }
+            }
+            pages += count as usize;
+        }
+        if at != plan.len() {
+            bail!("page plan has {} bytes left over", plan.len() - at);
+        }
+        let replies = self.pipeline(&writes).await?;
+        if let Some(bad) = replies.iter().find(|r| *r != "OK") {
+            bail!("memory write refused: {bad}");
+        }
+        Ok((blocks, pages))
     }
 }
 

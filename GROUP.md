@@ -91,5 +91,9 @@ has its log there; the last line (`end: …`) appears once the session ends, wit
 (bytes prepared, faults and signals passed back to the app). The newest 20 are kept.
 
 To send one: long-press the file in Files > Share. No need to keep Apparition open for it.
+Frida Gadget (17.x) on iOS 26+ with TXM asks the debugger to "bless" its new code pages
+(`brk #1337`, a page plan). Apparition answers it: the log shows `Frida page plan: blessed …`.
+Before this, that request went unanswered and the app hung or crashed loading the gadget.
+
 A loop of faults or signals is logged at its first few, then at the 100th, 1000th, and so on,
 each with its time, which shows how fast it runs.
