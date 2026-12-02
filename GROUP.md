@@ -78,6 +78,6 @@ install. Apparition then keeps the signed copy and the app's card shows **Instal
    No internet is needed for this step.
 3. Turn Airplane Mode off.
 
-The copy is valid until its profile expires; refreshing again replaces it. Not for apps with a
-watch app, and not yet for Apparition's own refresh. A new app's first install still needs the
+The copy is valid until its profile expires; refreshing again replaces it. Apparition's own
+refresh works the same way, from Apparition's card. Not for apps with a watch app. A new app's first install still needs the
 device reachable (its review lists the device's apps).

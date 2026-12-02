@@ -75,6 +75,8 @@ final class LibraryModel {
         var profile: String?
         /// The copy under another bundle ID whose data this install takes over.
         var previousId: String?
+        /// For Apparition's own copy: the update it carries, nil for a refresh.
+        var version: String?
     }
 
     /// Which provisioning profile signs an app (`ProfileHint` in core/src/identity.rs): by UUID,
@@ -100,6 +102,8 @@ final class LibraryModel {
         /// Set when the update is handed to installd. installd holds an update of the running
         /// app until it closes (as for App Store updates), so the next launch finishes the record.
         var pending: PendingSelfRefresh?
+        /// Apparition signed while the device couldn't be reached, kept for Install Signed Copy.
+        var signedCopy: PendingSigned?
     }
 
     struct PendingSelfRefresh: Codable, Sendable {
@@ -1326,7 +1330,7 @@ final class LibraryModel {
 
     /// Moves the signed .app at `signedPath` to the pending folder; its path relative to the apps
     /// folder, or nil when it couldn't be kept.
-    private func keepSigned(_ signedPath: String, for record: InstalledApp) -> String? {
+    private func keepSigned(_ signedPath: String, for record: InstalledApp?) -> String? {
         let folder = Self.pendingDir + "/" + UUID().uuidString
         let dir = AccountModel.appsDir.appendingPathComponent(folder, isDirectory: true)
         let source = URL(fileURLWithPath: signedPath)
@@ -1591,18 +1595,71 @@ final class LibraryModel {
             return selfFail("signing gave \(main?.bundleId ?? "?") (team \(main?.profileTeam ?? "?")), not \(me.bundleId) (team \(team)), which would install a second copy; not installed")
         }
 
+        // Signing again replaces a copy still waiting to be installed.
+        discardSelfSignedCopy()
         let signedWith = signing.signerName(signer)
+        let outcome = await installSelf(signedPath: signedPath, expires: main?.profileExpires, signedWith: signedWith,
+                                        version: update?.version, runStartedAt: runStartedAt)
+        // Signed, but the device couldn't be reached: keep the copy for Install Signed Copy.
+        if Self.couldNotReach(outcome), let kept = keepSigned(signedPath, for: nil) {
+            selfRecord.signedCopy = PendingSigned(appPath: kept, bundleId: me.bundleId, team: team, expiresAt: main?.profileExpires,
+                                                  signedAt: DebugTime.iso(Date()), signedWith: signedWith, version: update?.version)
+            save()
+            return selfFail(Self.pendingSignedMessage(outcome), logged: "signed; device unreachable, copy kept")
+        }
+        return outcome
+    }
+
+    /// Installs Apparition's copy kept when signing couldn't reach the device: no sign-in, no
+    /// internet, only the tunnel.
+    func installSignedSelf() async {
+        guard selfRecord.signedCopy != nil else { return }
+        await runSelf(trigger: "self", label: "install Apparition") { runStartedAt in
+            guard let copy = self.selfRecord.signedCopy else { return "ok" }
+            if let missingPairing = self.missingPairing { return self.selfFail(missingPairing) }
+            let app = AccountModel.appsDir.appendingPathComponent(copy.appPath)
+            guard FileManager.default.fileExists(atPath: app.path) else {
+                self.selfRecord.signedCopy = nil
+                return self.selfFail("The signed copy is gone. Refresh Apparition to sign it again.")
+            }
+            if let expires = Date.iso(copy.expiresAt), expires <= Date() {
+                self.discardSelfSignedCopy()
+                return self.selfFail("The signed copy has expired. Refresh Apparition to sign it again.")
+            }
+            let outcome = await self.installSelf(signedPath: app.path, expires: copy.expiresAt, signedWith: copy.signedWith,
+                                                 version: copy.version, runStartedAt: runStartedAt)
+            if Self.couldNotReach(outcome) {
+                self.selfRecord.pending = nil
+                return self.selfFail(Self.pendingSignedMessage(outcome))
+            }
+            // Handed to installd (or refused for good): the kept copy has done its job.
+            if outcome.hasPrefix("ok") { self.discardSelfSignedCopy() }
+            return outcome
+        }
+    }
+
+    private func discardSelfSignedCopy() {
+        guard let copy = selfRecord.signedCopy else { return }
+        try? FileManager.default.removeItem(at: AccountModel.appsDir.appendingPathComponent(copy.appPath).deletingLastPathComponent())
+        selfRecord.signedCopy = nil
+        save()
+    }
+
+    /// Hands Apparition's signed copy at `signedPath` to installd over the running copy.
+    private func installSelf(signedPath: String, expires: String?, signedWith: String, version: String?,
+                             runStartedAt: String?) async -> String {
+        let retry: AppLimit.Retry = version == nil ? .selfRefresh : .selfUpdate
         selfRecord.pending = PendingSelfRefresh(startedAt: DebugTime.iso(Date()), runStartedAt: runStartedAt,
-                                                previousExpires: me.expires.map(DebugTime.iso),
+                                                previousExpires: selfApp?.expires.map(DebugTime.iso),
                                                 previousStamp: SelfApp.installStamp(), signedWith: signedWith,
-                                                version: update?.version)
+                                                version: version)
         save()
         log.info("installing over itself")
         // installd waits for Apparition to close before applying the update, so don't wait for that.
         let outcome = await probe.install(host: probe.defaultTunnelHost, port: probe.defaultTunnelPort, appPath: signedPath,
                                           detachAfterMs: 20_000)
         if outcome == "queued" {
-            let what = update.map { "install \($0.version)" } ?? "apply the update"
+            let what = version.map { "install \($0)" } ?? "apply the update"
             // installd applies the update once Apparition closes, and a visionOS app can't be closed from outside it,
             // so close it here, as an install of any other app closes that app: at once when nobody is using
             // Apparition (a refresh the system started), after asking when they are. Never under a JIT session, which
@@ -1611,15 +1668,15 @@ final class LibraryModel {
                 if UIApplication.shared.applicationState == .background {
                     log.info("closing Apparition so its queued update applies")
                     closeToApplyUpdate()
-                    return "ok, closing Apparition to \(what) (expires \(main?.profileExpires ?? "?"))"
+                    return "ok, closing Apparition to \(what) (expires \(expires ?? "?"))"
                 }
                 closeToApply = what
             }
-            return "ok, waiting: close Apparition to \(what) (expires \(main?.profileExpires ?? "?"))"
+            return "ok, waiting: close Apparition to \(what) (expires \(expires ?? "?"))"
         }
         selfRecord.pending = nil
         if let blocking = AppLimit.blockingApps(in: outcome) {
-            appLimit = AppLimit(blocking: blocking, appName: "Apparition", retry: update == nil ? .selfRefresh : .selfUpdate)
+            appLimit = AppLimit(blocking: blocking, appName: "Apparition", retry: retry)
             return selfFail(Self.appLimitMessage(blocking), logged: "free-profile app limit reached")
         }
         appLimit = nil
@@ -1630,7 +1687,7 @@ final class LibraryModel {
         selfRecord.signedWith = signedWith
         selfRecord.lastError = nil
         save()
-        return "ok, expires \(main?.profileExpires ?? "?") (applies when Apparition next opens)"
+        return "ok, expires \(expires ?? "?") (applies when Apparition next opens)"
     }
 
     /// Set while Apparition's own update waits in installd and Apparition is in use: what closing would do

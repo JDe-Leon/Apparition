@@ -627,6 +627,16 @@ struct LibraryView: View {
                     .font(sizeClass == .compact ? .footnote : .callout)
                     .foregroundStyle(.secondary)
                 HStack(spacing: 12) {
+                    // Apparition signed while the device was out of reach: installing needs no internet.
+                    if library.selfRecord.signedCopy != nil {
+                        Button {
+                            Task { await library.installSignedSelf() }
+                        } label: {
+                            Label("Install Signed Copy", systemImage: "square.and.arrow.down")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(library.busy || model.busy)
+                    }
                     if let update = library.availableUpdate {
                         Button {
                             confirmingUpdate = true
