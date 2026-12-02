@@ -81,3 +81,15 @@ install. Apparition then keeps the signed copy and the app's card shows **Instal
 The copy is valid until its profile expires; refreshing again replaces it. Apparition's own
 refresh works the same way, from Apparition's card. Not for apps with a watch app. A new app's first install still needs the
 device reachable (its review lists the device's apps).
+
+## JIT logs
+
+Every JIT session Apparition serves writes a log file as it runs:
+Files > On My iPhone > Apparition > JIT Logs, one file per session, named by date and app.
+It fills in while the session is still going, so a game stuck on its loading screen already
+has its log there; the last line (`end: …`) appears once the session ends, with the totals
+(bytes prepared, faults and signals passed back to the app). The newest 20 are kept.
+
+To send one: long-press the file in Files > Share. No need to keep Apparition open for it.
+A loop of faults or signals is logged at its first few, then at the 100th, 1000th, and so on,
+each with its time, which shows how fast it runs.

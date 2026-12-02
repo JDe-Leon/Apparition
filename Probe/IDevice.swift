@@ -169,9 +169,9 @@ enum IDevice {
     /// Opens a tunnel, launches the app under the debugger and serves its JIT requests.
     static func launchJIT(target: Target, hostname: String, file: PairingFile,
                           pin: PinCallback?, context: UnsafeMutableRawPointer,
-                          bundleId: String, waitSeconds: UInt32) throws -> [String: Any] {
+                          bundleId: String, waitSeconds: UInt32, logPath: String? = nil) throws -> [String: Any] {
         try withJITTunnel(target, hostname: hostname, file: file, pin: pin, context: context) { adapter, handshake, disk in
-            DeveloperDiskImage.annotate(AccountModel.call(apparition_launch_jit(adapter, handshake, bundleId, waitSeconds)), with: disk)
+            DeveloperDiskImage.annotate(AccountModel.call(apparition_launch_jit(adapter, handshake, bundleId, waitSeconds, logPath)), with: disk)
         }
     }
 
@@ -179,9 +179,9 @@ enum IDevice {
     /// serves its JIT requests, bringing it back to the front.
     static func attachJIT(target: Target, hostname: String, file: PairingFile,
                           pin: PinCallback?, context: UnsafeMutableRawPointer,
-                          pid: UInt64, bundleId: String, waitSeconds: UInt32) throws -> [String: Any] {
+                          pid: UInt64, bundleId: String, waitSeconds: UInt32, logPath: String? = nil) throws -> [String: Any] {
         try withJITTunnel(target, hostname: hostname, file: file, pin: pin, context: context) { adapter, handshake, disk in
-            DeveloperDiskImage.annotate(AccountModel.call(apparition_attach_jit(adapter, handshake, pid, bundleId, waitSeconds)), with: disk)
+            DeveloperDiskImage.annotate(AccountModel.call(apparition_attach_jit(adapter, handshake, pid, bundleId, waitSeconds, logPath)), with: disk)
         }
     }
 

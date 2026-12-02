@@ -1638,16 +1638,53 @@ pub unsafe extern "C" fn apparition_launch_jit(
     handshake: *mut idevice_ffi::rsd::RsdHandshakeHandle,
     bundle_id: *const c_char,
     wait_seconds: u32,
+    log_path: *const c_char,
 ) -> *mut c_char {
-    reply((|| {
+    let log = unsafe { JitLog::open(log_path) };
+    log.reply((|| {
         if adapter.is_null() || handshake.is_null() {
             bail!("missing tunnel");
         }
         let bundle_id = unsafe { text(bundle_id) }?;
         let adapter = unsafe { &mut (*adapter).0 };
         let handshake = unsafe { &mut (*handshake).0 };
-        runtime().block_on(jit::serve(adapter, handshake, jit::Target::Launch(&bundle_id), wait_seconds, &mut |_| {}))
+        runtime().block_on(jit::serve(adapter, handshake, jit::Target::Launch(&bundle_id), wait_seconds, &mut |line| log.line(line)))
     })())
+}
+
+/// A JIT session's log file, written line by line as the session runs, so it's there to share
+/// while the session is still going, and after Apparition is closed.
+struct JitLog(Option<std::sync::Mutex<std::fs::File>>);
+
+impl JitLog {
+    /// Opens (creates) `path` for appending; null or unopenable: no file.
+    unsafe fn open(path: *const c_char) -> Self {
+        let path = if path.is_null() { None } else { unsafe { text(path) }.ok() };
+        Self(path.and_then(|path| {
+            std::fs::OpenOptions::new().create(true).append(true).open(path).ok().map(std::sync::Mutex::new)
+        }))
+    }
+
+    fn line(&self, line: &str) {
+        use std::io::Write;
+        if let Some(file) = &self.0 {
+            if let Ok(mut file) = file.lock() {
+                let _ = writeln!(file, "{line}");
+            }
+        }
+    }
+
+    /// Ends the file with how the session finished, then returns the reply.
+    fn reply(&self, result: Result<Value, Report>) -> *mut c_char {
+        match &result {
+            Ok(value) => self.line(&format!(
+                "end: {}; pid {}, prepared {} bytes in {} requests, {} faults, {} signals passed on",
+                value["ended"].as_str().unwrap_or("ended"), value["pid"], value["preparedBytes"],
+                value["prepares"], value["faults"], value["signals"])),
+            Err(error) => self.line(&format!("end: failed: {error}")),
+        }
+        reply(result)
+    }
 }
 
 /// Asks the JIT session serving `key` (a bundle ID or a pid) to detach now, leaving the app
@@ -1673,8 +1710,10 @@ pub unsafe extern "C" fn apparition_attach_jit(
     pid: u64,
     bundle_id: *const c_char,
     wait_seconds: u32,
+    log_path: *const c_char,
 ) -> *mut c_char {
-    reply((|| {
+    let log = unsafe { JitLog::open(log_path) };
+    log.reply((|| {
         if adapter.is_null() || handshake.is_null() {
             bail!("missing tunnel");
         }
@@ -1682,7 +1721,7 @@ pub unsafe extern "C" fn apparition_attach_jit(
         let adapter = unsafe { &mut (*adapter).0 };
         let handshake = unsafe { &mut (*handshake).0 };
         let target = jit::Target::Attach { pid, bring_back: bundle_id.as_deref() };
-        runtime().block_on(jit::serve(adapter, handshake, target, wait_seconds, &mut |_| {}))
+        runtime().block_on(jit::serve(adapter, handshake, target, wait_seconds, &mut |line| log.line(line)))
     })())
 }
 

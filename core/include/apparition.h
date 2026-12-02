@@ -157,16 +157,18 @@ char *apparition_ensure_ddi(struct AdapterHandle *adapter, struct RsdHandshakeHa
 // Launches bundle_id suspended, attaches debugserver over the tunnel and serves the
 // brk #0x69 (UTM) and brk #0xf00d (JIT26) protocols. Waits up to wait_seconds (0: no limit)
 // for the first request; once the app has asked, serves it until it exits or detaches.
-// {ok, pid, events, preparedBytes, detached, ended}.
+// {ok, pid, events, preparedBytes, detached, ended}. With log_path (may be null), each event
+// is also appended to that file as it happens, then a last "end:" line with the totals.
 char *apparition_launch_jit(struct AdapterHandle *adapter, struct RsdHandshakeHandle *handshake,
-                        const char *bundle_id, unsigned int wait_seconds);
+                        const char *bundle_id, unsigned int wait_seconds, const char *log_path);
 // Asks the session serving key (a bundle ID or a pid) to detach now, leaving the app running;
 // its call then returns with ended "stopped". {ok, stopped}.
 char *apparition_jit_stop(const char *key);
 // The same for the running process pid (0: bundle_id's running process). With bundle_id,
 // that app is brought back to the front once attached. bundle_id may be null if pid isn't 0.
 char *apparition_attach_jit(struct AdapterHandle *adapter, struct RsdHandshakeHandle *handshake,
-                        unsigned long long pid, const char *bundle_id, unsigned int wait_seconds);
+                        unsigned long long pid, const char *bundle_id, unsigned int wait_seconds,
+                        const char *log_path);
 
 // Device tools (core/src/tools.rs). The device's running processes, apps first:
 // {ok, processes: [{pid, name, path, kind, bundleId, appName}]}; kind is app, systemApp, extension or system.

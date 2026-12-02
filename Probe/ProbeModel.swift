@@ -681,10 +681,12 @@ final class ProbeModel {
     }
 
     func launchJIT(host: String, port: Int, bundleId: String, waitSeconds: Int, reportsFailure: Bool = false) async {
+        guard !jitSessions.contains(bundleId) else { return }
+        let logPath = JITLog.start(bundleId: bundleId, name: appName(bundleId), how: "launch")
         await serveJIT(host: host, port: port, bundleId: bundleId, reportsFailure: reportsFailure) { target, file, box in
             try IDevice.launchJIT(target: target, hostname: Self.hostname, file: file,
                                   pin: nil, context: box,
-                                  bundleId: bundleId, waitSeconds: UInt32(waitSeconds))
+                                  bundleId: bundleId, waitSeconds: UInt32(waitSeconds), logPath: logPath)
         }
     }
 
@@ -704,10 +706,12 @@ final class ProbeModel {
     /// an `enable-jit` link) and serves its JIT requests until it exits or detaches. The app is
     /// brought back to the front once attached.
     func attachJIT(host: String, port: Int, bundleId: String, pid: Int) async {
+        guard !jitSessions.contains(bundleId) else { return }
+        let logPath = JITLog.start(bundleId: bundleId, name: appName(bundleId), how: "attach to pid \(pid)")
         await serveJIT(host: host, port: port, bundleId: bundleId, reportsFailure: true) { target, file, box in
             try IDevice.attachJIT(target: target, hostname: Self.hostname, file: file,
                                   pin: nil, context: box,
-                                  pid: UInt64(max(pid, 0)), bundleId: bundleId, waitSeconds: 0)
+                                  pid: UInt64(max(pid, 0)), bundleId: bundleId, waitSeconds: 0, logPath: logPath)
         }
     }
 

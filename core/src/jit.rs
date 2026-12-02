@@ -353,8 +353,8 @@ pub async fn serve(
         if metype == 5 && medata.first() == Some(&0x10003) {
             let signo = medata.get(1).copied().filter(|s| (1..=31).contains(s)).unwrap_or(0) as u8;
             counts.signals += 1;
-            if counts.signals <= 4 {
-                events.log(format!("signal {signo} stopped here; passing it on"));
+            if counts.signals <= 4 || milestone(counts.signals) {
+                events.log(format!("signal {signo} stopped here; passing it on ({} so far)", counts.signals));
             }
             if signo != 0 {
                 resume = continue_with(signo, thread);
@@ -488,8 +488,8 @@ pub async fn serve(
                     break "killed";
                 }
                 counts.faults += 1;
-                if counts.faults <= 16 {
-                    events.log(format!("stop at {pc:#x} (signal {signal}, exception {metype}, code {code:#x}); passing signal {deliver}"));
+                if counts.faults <= 16 || milestone(counts.faults) {
+                    events.log(format!("stop at {pc:#x} (signal {signal}, exception {metype}, code {code:#x}); passing signal {deliver} ({} so far)", counts.faults));
                 }
                 // A stop that isn't a fault and has no signal (our own interrupt) just resumes.
                 if deliver != 0 && !(deliver == SIGTRAP && metype == 0) {
@@ -539,6 +539,12 @@ impl Events<'_> {
             self.dropped += 1;
         }
     }
+}
+
+/// 100, 1000, 10000…: when a count that's past its first few lines is logged again, so a
+/// loop of faults or signals shows how fast it runs without filling the log.
+fn milestone(n: u64) -> bool {
+    n >= 100 && 10u64.pow(n.ilog10()) == n
 }
 
 fn or_none(reply: &str) -> &str {
