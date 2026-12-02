@@ -29,13 +29,13 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           path: Apparition
           fetch-depth: 0
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with: { repository: illixion/DebugTrace, path: DebugTrace }
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with: { repository: illixion/RAVESDK, path: RAVESDK }
 
       - name: Choose the newest Xcode on the image
@@ -94,7 +94,7 @@ jobs:
           cat build/errors.txt | tee -a "$GITHUB_STEP_SUMMARY"
           # As annotations too, which the run's page and API show without downloading anything.
           head -40 build/errors.txt | while IFS= read -r line; do echo "::error::$line"; done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: failure()
         with:
           name: build-errors-${{ matrix.runner }}
@@ -107,11 +107,13 @@ jobs:
         run: |
           app=build/DerivedData/Build/Products/Release-iphoneos/Apparition.app
           /usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$app/Info.plist"
+          # Which group build this is: its update check compares it with group-latest's.
+          /usr/libexec/PlistBuddy -c "Add :ApparitionGroupCommit string ${GITHUB_SHA::7}" "$app/Info.plist"
           xcrun strip -S "$app/$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist")"
           mkdir -p build/ipa/Payload
           ditto "$app" build/ipa/Payload/Apparition.app
           (cd build/ipa && zip -qryX ../Apparition-Group.ipa Payload)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: Apparition-Group-ipa-${{ matrix.runner }}
           path: Apparition/build/Apparition-Group.ipa
@@ -123,7 +125,7 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           pattern: Apparition-Group-ipa-*
           path: ipas

@@ -56,3 +56,13 @@ old one with SideInstaller (or your sideloader); Apparition's data and pairing s
 
 To bring in upstream changes: `git fetch origin && git merge origin/main`, then check the files in
 the table above.
+
+## Updating Apparition
+
+Tap **Check for Update** on Apparition's card in the Library. It compares this copy's group
+commit with the `group-latest` release on GitHub, downloads the IPA, re-signs it like a refresh
+and installs it over this copy, keeping its apps, pairing and settings. The update applies when
+Apparition next closes. Choosing Apparition's own IPA as an app to install is refused: it would
+take the ID this copy holds. Copies built before this change can't update themselves: update those once with siboot,
+SideInstaller or your sideloader, installing over the existing copy (never uninstall first: the
+library and pairing live in it).

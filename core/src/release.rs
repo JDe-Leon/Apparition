@@ -393,6 +393,24 @@ pub unsafe extern "C" fn apparition_release_latest(
     })())
 }
 
+/// Unpacks the IPA at `ipa` into `dir` (emptied first) and finds its app: `{ok, appPath}`. For
+/// the group build's update, which comes from its GitHub release rather than the release site.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn apparition_unpack_app(ipa: *const c_char, dir: *const c_char) -> *mut c_char {
+    reply((|| {
+        let ipa = PathBuf::from(unsafe { text(ipa) }?);
+        let dir = PathBuf::from(unsafe { text(dir) }?);
+        let _ = std::fs::remove_dir_all(&dir);
+        zip::ZipArchive::new(std::fs::File::open(&ipa)?)?.extract(&dir)?;
+        let app = std::fs::read_dir(dir.join("Payload"))?
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "app"))
+            .ok_or_else(|| report!("the IPA has no .app in Payload"))?;
+        Ok(json!({ "appPath": app.to_string_lossy() }))
+    })())
+}
+
 /// Fetches and verifies the latest release containing `platform`'s app, downloads it into `dir`
 /// (emptied first) and unpacks it there. Returns `{ok, version, build, ipaPath, appPath}`.
 #[unsafe(no_mangle)]

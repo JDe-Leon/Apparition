@@ -305,6 +305,8 @@ char *apparition_release_latest(const char *site, const char *signers, const cha
 // manifest and unpacks it: {ok, version, build, ipaPath, appPath}.
 char *apparition_release_download_app(const char *site, const char *signers, const char *platform,
                                       const char *dir);
+// Unpacks the IPA at ipa into dir (emptied first): {ok, appPath}.
+char *apparition_unpack_app(const char *ipa, const char *dir);
 
 // Install review, extension filtering, and explicit Apple ID assignment.
 char *apparition_install_inventory(const char *path);

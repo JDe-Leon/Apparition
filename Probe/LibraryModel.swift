@@ -1326,7 +1326,7 @@ final class LibraryModel {
     /// A newer release this copy can install: one for this platform, signed by a release key.
     var availableUpdate: SelfUpdate.Latest? {
         guard let latest = updateCheck.latest, latest.appSize != nil,
-              SelfUpdate.isNewer(latest.version, than: SelfUpdate.currentVersion) else { return nil }
+              SelfUpdate.isUpdate(latest.version) else { return nil }
         return latest
     }
 
@@ -1361,8 +1361,8 @@ final class LibraryModel {
                 return self.selfFail("couldn't download the update: \(error)")
             }
             defer { SelfUpdate.cleanUp() }
-            guard SelfUpdate.isNewer(downloaded.version, than: SelfUpdate.currentVersion) else {
-                return self.selfFail("the site's latest release is \(downloaded.version), not newer than this copy (\(SelfUpdate.currentVersion))")
+            guard SelfUpdate.isUpdate(downloaded.version) else {
+                return self.selfFail("the latest release is \(downloaded.version), the build this copy already is")
             }
             return await self.signAndInstallSelf(runStartedAt: runStartedAt, update: downloaded)
         }
@@ -1526,7 +1526,7 @@ final class LibraryModel {
             selfRecord.signedAt = pending.startedAt
             selfRecord.signedWith = pending.signedWith
             selfRecord.lastError = nil
-            outcome = (pending.version == nil ? "ok" : "ok, updated to \(SelfUpdate.currentVersion)") + ", expires \(DebugTime.iso(expires))"
+            outcome = (pending.version == nil ? "ok" : "ok, updated to \(SelfUpdate.groupCommit.map { SelfUpdate.groupVersion($0) } ?? SelfUpdate.currentVersion)") + ", expires \(DebugTime.iso(expires))"
         } else {
             selfRecord.lastError = "the reinstall didn't take: this is still the copy from before"
             outcome = "error: \(selfRecord.lastError!)"
@@ -1804,6 +1804,11 @@ extension LibraryModel {
             throw IDevice.ProbeError(reply["error"] as? String ?? "Could not inspect app")
         }
         let inventory = try JSONDecoder().decode(InstallInventory.self, from: JSONSerialization.data(withJSONObject: raw))
+        // Apparition's own IPA would install under the ID the running copy holds: the card's
+        // update installs it over this copy instead, keeping its data.
+        if inventory.id == SelfUpdate.originalBundleId {
+            throw IDevice.ProbeError("This is Apparition itself. To update Apparition, tap Check for Update on Apparition's card: it installs the latest group build over this copy and keeps its apps and pairing.")
+        }
         let team = reply["team"] as? String ?? ""
         if appleID && team.isEmpty { throw IDevice.ProbeError("Sign in and choose a signing team before reviewing App IDs") }
         let ids = appleID ? try await DeveloperSlots.appIDs() : nil

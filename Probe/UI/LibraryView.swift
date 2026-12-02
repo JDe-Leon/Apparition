@@ -578,7 +578,7 @@ struct LibraryView: View {
                         }
                         if sizeClass == .compact {
                             // Version, then who signs it: two short lines, not three broken ones.
-                            Text("Version \(SelfUpdate.currentVersion)")
+                            Text("Version \(SelfUpdate.displayVersion)")
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
                             Text([me.teamName, me.teamId.map { "Team \($0)" }].compactMap { $0 }.joined(separator: " · "))
@@ -587,7 +587,7 @@ struct LibraryView: View {
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.8)
                         } else {
-                            Text(["Version \(SelfUpdate.currentVersion)", me.teamName, me.teamId.map { "Team \($0)" }].compactMap { $0 }.joined(separator: " · "))
+                            Text(["Version \(SelfUpdate.displayVersion)", me.teamName, me.teamId.map { "Team \($0)" }].compactMap { $0 }.joined(separator: " · "))
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
                         }
