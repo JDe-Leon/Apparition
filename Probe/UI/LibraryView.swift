@@ -785,6 +785,17 @@ struct LibraryView: View {
 
     private func actions(_ app: LibraryModel.InstalledApp, listing: Sources.App?) -> some View {
         HStack(spacing: 12) {
+            // A copy signed while the device was out of reach: installing it needs no internet.
+            if app.pendingSigned != nil {
+                Button {
+                    Task { await library.installSigned(appId: app.id) }
+                } label: {
+                    Label("Install Signed Copy", systemImage: "square.and.arrow.down")
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(library.busy || model.busy)
+                .help("Installs the copy signed earlier, without internet: use it in Airplane Mode with LocalDevVPN connected")
+            }
             Button {
                 Task { await library.refresh(appId: app.id) }
             } label: {

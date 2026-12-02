@@ -56,6 +56,25 @@ final class LibraryModel {
         /// automatic). A build's wins over an automatic pick, never over a person's.
         var profileHint: ProfileHint?
         var profileChosenBy: String?
+        /// A copy signed while the device couldn't be reached (on mobile data, LocalDevVPN's
+        /// loop may not get through), kept so Install Signed Copy can install it later without
+        /// internet, in Airplane Mode for instance.
+        var pendingSigned: PendingSigned?
+    }
+
+    /// A signed copy waiting to be installed (`InstalledApp.pendingSigned`).
+    struct PendingSigned: Codable, Sendable, Equatable {
+        /// The signed .app, relative to `AccountModel.appsDir`.
+        var appPath: String
+        var bundleId: String?
+        var team: String?
+        var expiresAt: String?
+        var signedAt: String
+        var signedWith: String
+        /// The provisioning profile an imported certificate signed it with.
+        var profile: String?
+        /// The copy under another bundle ID whose data this install takes over.
+        var previousId: String?
     }
 
     /// Which provisioning profile signs an app (`ProfileHint` in core/src/identity.rs): by UUID,
@@ -854,6 +873,9 @@ final class LibraryModel {
         if busy { removedWhileBusy.insert(id) }
         installed = remaining
         StateVault.sync()
+        for pending in removed.compactMap(\.pendingSigned) {
+            try? FileManager.default.removeItem(at: AccountModel.appsDir.appendingPathComponent(pending.appPath).deletingLastPathComponent())
+        }
         for file in Set(removed.map(\.ipaFile)) where !remaining.contains(where: { $0.ipaFile == file }) {
             do {
                 try FileManager.default.removeItem(at: AccountModel.appsDir.appendingPathComponent(file))
@@ -1148,6 +1170,8 @@ final class LibraryModel {
         }
         let name = UserDefaults.standard.string(forKey: "pairedName") ?? ThisDevice.name
         let path = AccountModel.appsDir.appendingPathComponent(record.ipaFile).path
+        // Signing again replaces any copy still waiting to be installed.
+        discardPendingSigned(&record)
         var signingPath = path
         if let selection = record.selectedExtensions {
             let reply = await Task.detached { AccountModel.call(apparition_install_inventory(path)) }.value
@@ -1232,6 +1256,16 @@ final class LibraryModel {
         if outcome == "ok" || outcome == "queued" {
             watchNote = await installWatchApp(signed: signed, signedPath: signedPath, appName: record.name)
         }
+        // Signed, but the device couldn't be reached: keep the copy for Install Signed Copy, which
+        // needs no internet. Not for apps with a watch app, whose install also needs the Watch.
+        if !watchOnly, Self.couldNotReach(outcome), !Self.hasWatchApp(signingPath),
+           let kept = keepSigned(signedPath, for: record) {
+            record.pendingSigned = PendingSigned(appPath: kept, bundleId: main?.bundleId, team: main?.profileTeam,
+                                                 expiresAt: main?.profileExpires, signedAt: DebugTime.iso(Date()),
+                                                 signedWith: signing.signerName(signer), profile: signed["profile"] as? String,
+                                                 previousId: previousId)
+            return fail(&record, Self.pendingSignedMessage(outcome), logged: "signed; device unreachable, copy kept")
+        }
         try? FileManager.default.removeItem(atPath: signedPath)
         if let blocking = AppLimit.blockingApps(in: outcome) {
             appLimit = AppLimit(blocking: blocking, appName: record.name, retry: .app(id: record.id))
@@ -1272,6 +1306,114 @@ final class LibraryModel {
             record.takeOver = nil
         }
         return "ok, expires \(record.expiresAt ?? "?")" + moved + (watchNote.map { "; " + $0 } ?? "")
+    }
+
+    /// Where signed copies wait (`PendingSigned`), under the apps folder.
+    private static let pendingDir = "signed"
+
+    /// Whether an install never reached the device (the tunnel or its connection failed), as
+    /// opposed to installd answering: then the signed copy is worth keeping.
+    static func couldNotReach(_ outcome: String) -> Bool {
+        guard PairingRecord.problem(in: outcome) == nil else { return false }
+        return ProbeModel.isUnreachable(outcome)
+            || ["unreachable", "No route to host", "Network is down", "not connected"].contains { outcome.localizedCaseInsensitiveContains($0) }
+    }
+
+    static func pendingSignedMessage(_ outcome: String) -> String {
+        let reason = outcome.hasPrefix("error: ") ? String(outcome.dropFirst(7)) : outcome
+        return "Signed, but couldn't reach this \(ThisDevice.noun) to install it (\(reason)). The signed copy is kept: turn on Airplane Mode, check LocalDevVPN is connected, and tap Install Signed Copy. That step needs no internet."
+    }
+
+    /// Moves the signed .app at `signedPath` to the pending folder; its path relative to the apps
+    /// folder, or nil when it couldn't be kept.
+    private func keepSigned(_ signedPath: String, for record: InstalledApp) -> String? {
+        let folder = Self.pendingDir + "/" + UUID().uuidString
+        let dir = AccountModel.appsDir.appendingPathComponent(folder, isDirectory: true)
+        let source = URL(fileURLWithPath: signedPath)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try FileManager.default.moveItem(at: source, to: dir.appendingPathComponent(source.lastPathComponent))
+        } catch {
+            log.error("couldn't keep the signed copy: \(error, privacy: .private)")
+            try? FileManager.default.removeItem(at: dir)
+            return nil
+        }
+        return folder + "/" + source.lastPathComponent
+    }
+
+    private func discardPendingSigned(_ record: inout InstalledApp) {
+        guard let pending = record.pendingSigned else { return }
+        let app = AccountModel.appsDir.appendingPathComponent(pending.appPath)
+        try? FileManager.default.removeItem(at: app.deletingLastPathComponent())
+        record.pendingSigned = nil
+    }
+
+    /// Installs the copy kept when signing couldn't reach the device. No sign-in and no internet:
+    /// only the tunnel, which LocalDevVPN carries in Airplane Mode.
+    func installSigned(appId: String) async {
+        guard let found = installed.first(where: { $0.id == appId }), found.pendingSigned != nil else { return }
+        var record = found
+        var run = RefreshRun(startedAt: DebugTime.iso(Date()), trigger: "app")
+        await exclusive("install \(record.name)") {
+            let outcome = await self.installPendingSigned(&record)
+            self.upsert(record)
+            run.results[record.id] = outcome
+            return outcome
+        }
+        guard !run.results.isEmpty else { return }
+        run.finishedAt = DebugTime.iso(Date())
+        refreshRuns.insert(run, at: 0)
+        save()
+    }
+
+    private func installPendingSigned(_ record: inout InstalledApp) async -> String {
+        guard let pending = record.pendingSigned else { return "ok" }
+        if let missingPairing { return fail(&record, missingPairing) }
+        let app = AccountModel.appsDir.appendingPathComponent(pending.appPath)
+        guard FileManager.default.fileExists(atPath: app.path) else {
+            record.pendingSigned = nil
+            return fail(&record, "The signed copy is gone. Refresh the app to sign it again.")
+        }
+        if let expires = Date.iso(pending.expiresAt), expires <= Date() {
+            discardPendingSigned(&record)
+            return fail(&record, "The signed copy has expired. Refresh the app to sign it again.")
+        }
+        let source = AccountModel.appsDir.appendingPathComponent(record.ipaFile).path
+        let outcome = await probe.install(host: probe.defaultTunnelHost, port: probe.defaultTunnelPort, appPath: app.path,
+                                          sourceIPA: source)
+        if let blocking = AppLimit.blockingApps(in: outcome) {
+            appLimit = AppLimit(blocking: blocking, appName: record.name, retry: .app(id: record.id))
+            return fail(&record, Self.appLimitMessage(blocking), logged: "free-profile app limit reached")
+        }
+        appLimit = nil
+        guard outcome == "ok" else {
+            // Still unreachable: the copy stays for the next try.
+            return fail(&record, Self.couldNotReach(outcome) ? Self.pendingSignedMessage(outcome) : Self.installFailure(outcome))
+        }
+        if let target = pending.bundleId, let team = pending.team {
+            assignments.complete(target: target, team: team)
+        }
+        let signer = signing.signer(for: record)
+        if signer != SigningStore.appleID, record.profileHint == nil, let uuid = pending.profile,
+           let profile = signing.profiles.first(where: { $0.uuid == uuid }) {
+            record.profileHint = ProfileHint(uuid: uuid, name: profile.name, appIdPattern: profile.appIdPattern, team: profile.teamId)
+            record.profileChosenBy = "automatic"
+        }
+        record.installedBundleId = pending.bundleId
+        record.signedAt = pending.signedAt
+        record.expiresAt = pending.expiresAt
+        record.signedWith = pending.signedWith
+        record.lastError = nil
+        discardPendingSigned(&record)
+        var moved = ""
+        if let previousId = pending.previousId, let newId = pending.bundleId, previousId != newId {
+            let transfer = await moveData(from: previousId, to: newId)
+            moved = transfer.message
+            if transfer.complete { record.takeOver = nil }
+        } else {
+            record.takeOver = nil
+        }
+        return "ok, expires \(record.expiresAt ?? "?")" + moved
     }
 
     /// Copies the data of `previousId`, the app's copy under another bundle ID, to the copy just

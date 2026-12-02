@@ -66,3 +66,18 @@ Apparition next closes. Choosing Apparition's own IPA as an app to install is re
 take the ID this copy holds. Copies built before this change can't update themselves: update those once with siboot,
 SideInstaller or your sideloader, installing over the existing copy (never uninstall first: the
 library and pairing live in it).
+
+## Refreshing away from Wi-Fi (Install Signed Copy)
+
+On mobile data alone, LocalDevVPN's loop may not reach the device, so a refresh can sign but not
+install. Apparition then keeps the signed copy and the app's card shows **Install Signed Copy**:
+
+1. On mobile data, tap **Refresh** on the app. It signs (that needs internet) and, when the
+   install can't get through, says the signed copy is kept.
+2. Turn on **Airplane Mode**, check LocalDevVPN is connected, and tap **Install Signed Copy**.
+   No internet is needed for this step.
+3. Turn Airplane Mode off.
+
+The copy is valid until its profile expires; refreshing again replaces it. Not for apps with a
+watch app, and not yet for Apparition's own refresh. A new app's first install still needs the
+device reachable (its review lists the device's apps).
