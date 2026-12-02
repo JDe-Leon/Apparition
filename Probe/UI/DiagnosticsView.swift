@@ -49,6 +49,21 @@ struct DiagnosticsView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("\(attempt.action) \(attempt.host):\(attempt.port)").font(.headline)
                             Text(attempt.outcome ?? "running…").font(.caption.monospaced())
+                            if let detail = attempt.detail { Text(detail).font(.caption.monospaced()) }
+                            // A JIT session's steps (launch, attach, each brk request, faults,
+                            // detach): what a JIT problem report needs. Filled when it ends.
+                            if let events = attempt.events, !events.isEmpty {
+                                Text(events.joined(separator: "\n"))
+                                    .font(.caption2.monospaced())
+                                    .textSelection(.enabled)
+                                #if !os(tvOS)
+                                Button("Copy Log", systemImage: "doc.on.doc") {
+                                    UIPasteboard.general.string = ([attempt.action, attempt.startedAt, attempt.outcome ?? "running", attempt.detail ?? ""]
+                                        + events).joined(separator: "\n")
+                                }
+                                .buttonStyle(.borderless)
+                                #endif
+                            }
                             if let peer = attempt.peer { Text("peer: \(peer.name) \(peer.model)").font(.caption) }
                             if let services = attempt.services {
                                 Text("\(services.count) RSD services").font(.caption)
