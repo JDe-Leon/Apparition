@@ -911,7 +911,23 @@ impl Gdb {
             _ if blessed.is_empty() => "nothing blessed yet",
             _ => "not in any blessed page",
         };
-        format!(" at pc {} (lr {}), address {} (esr {}), {verdict}", hex(pc), hex(lr), hex(far), hex(esr))
+        // The fault address's mapping as debugserver sees it ("rx", "rw"…), and the ESR's
+        // write-not-read bit for a data abort (EC 0x24/0x25), which together tell a store
+        // into code from a stray data fault.
+        let mut mapping = String::new();
+        if let Some(address) = far {
+            if let Ok(info) = self.request(&format!("qMemoryRegionInfo:{:x}", address & ((1 << 39) - 1))).await {
+                let permissions = info.split(';').find_map(|f| f.strip_prefix("permissions:")).unwrap_or("none");
+                mapping = format!(", mapped {}", if permissions.is_empty() { "none" } else { permissions });
+            }
+        }
+        let access = esr.map_or("", |esr| match (esr >> 26) & 0x3f {
+            0x24 | 0x25 if esr & (1 << 6) != 0 => ", a write",
+            0x24 | 0x25 => ", a read",
+            0x20 | 0x21 => ", an instruction fetch",
+            _ => "",
+        });
+        format!(" at pc {} (lr {}), address {}{mapping} (esr {}{access}), {verdict}", hex(pc), hex(lr), hex(far), hex(esr))
     }
 }
 
