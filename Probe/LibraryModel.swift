@@ -2021,10 +2021,18 @@ extension LibraryModel {
         }
         let signingTeam = appleID ? team : certificatePlan["team"] as? String ?? ""
         let listing = await probe.listApps(host: probe.defaultTunnelHost, port: probe.defaultTunnelPort)
-        guard listing == "ok" else { throw IDevice.ProbeError("Could not check installed apps before review: \(listing)") }
-        let managedTargets = Set(installed.flatMap { [$0.assignedBundleId, $0.reviewedBundleId, $0.installedBundleId, $0.takeOver].compactMap { $0 } })
-        assignments.reconcile(installed: Set(probe.deviceApps.map(\.bundleId)), managed: managedTargets)
-        save()
+        // Out of reach (mobile data, where LocalDevVPN's loopback often refuses): review with the
+        // last list Apparition kept, so signing can go ahead and the signed copy waits for
+        // Install Signed Copy. Any other failure still stops here.
+        if listing == "ok" {
+            let managedTargets = Set(installed.flatMap { [$0.assignedBundleId, $0.reviewedBundleId, $0.installedBundleId, $0.takeOver].compactMap { $0 } })
+            assignments.reconcile(installed: Set(probe.deviceApps.map(\.bundleId)), managed: managedTargets)
+            save()
+        } else if !Self.couldNotReach(listing) {
+            throw IDevice.ProbeError("Could not check installed apps before review: \(listing)")
+        } else {
+            log.info("review: device out of reach, using the app list from \(self.probe.deviceAppsFetchedAt ?? "never", privacy: .public)")
+        }
         var owners: [String: String] = [:]
         var reserved: Set<String> = [Bundle.main.bundleIdentifier ?? ""]
         var extensionOwners: [String: String] = [:]
