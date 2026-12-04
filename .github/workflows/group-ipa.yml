@@ -8,7 +8,7 @@ name: Group IPA
 on:
   workflow_dispatch:
   push:
-    branches: [group]
+    branches: [group, group-test]
 
 permissions:
   contents: write
@@ -129,19 +129,23 @@ jobs:
         with:
           pattern: Apparition-Group-ipa-*
           path: ipas
-      - name: Publish the first IPA as the group-latest release
+      # `group` publishes group-latest (what the group installs); any other branch (group-test) publishes its
+      # own <branch>-latest prerelease, so a test build never replaces the group's.
+      - name: Publish the first IPA as the group-latest release (or <branch>-latest for a test branch)
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          tag=group-latest; title="Apparition (group build)"
+          if [[ "${GITHUB_REF_NAME}" != "group" ]]; then tag="${GITHUB_REF_NAME}-latest"; title="Apparition (${GITHUB_REF_NAME} build)"; fi
           ipa="$(find ipas -name Apparition-Group.ipa | sort | head -1)"
           [[ -n "$ipa" ]] || { echo "::error::no runner built the IPA"; exit 1; }
           echo "publishing $ipa"
           cp "$ipa" Apparition-Group.ipa
-          notes="Built from ${GITHUB_SHA::7} on $(date -u +%Y-%m-%d). Install with SideInstaller: https://sideinstaller.net/open.html?url=https%3A%2F%2Fgithub.com%2F${GITHUB_REPOSITORY%%/*}%2F${GITHUB_REPOSITORY##*/}%2Freleases%2Fdownload%2Fgroup-latest%2FApparition-Group.ipa"
-          if gh release view group-latest >/dev/null 2>&1; then
-            gh release upload group-latest Apparition-Group.ipa --clobber
-            gh release edit group-latest --notes "$notes" --target "$GITHUB_SHA"
+          notes="Built from ${GITHUB_SHA::7} on $(date -u +%Y-%m-%d). Install with SideInstaller: https://sideinstaller.net/open.html?url=https%3A%2F%2Fgithub.com%2F${GITHUB_REPOSITORY%%/*}%2F${GITHUB_REPOSITORY##*/}%2Freleases%2Fdownload%2F${tag}%2FApparition-Group.ipa"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" Apparition-Group.ipa --clobber
+            gh release edit "$tag" --notes "$notes" --target "$GITHUB_SHA"
           else
-            gh release create group-latest Apparition-Group.ipa --title "Apparition (group build)" --notes "$notes" --target "$GITHUB_SHA" --prerelease
+            gh release create "$tag" Apparition-Group.ipa --title "$title" --notes "$notes" --target "$GITHUB_SHA" --prerelease
           fi
