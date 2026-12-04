@@ -993,7 +993,32 @@ impl Gdb {
             0x20 | 0x21 => ", an instruction fetch",
             _ => "",
         });
-        format!(" at pc {} (lr {}), address {}{mapping} (esr {}{access}), {verdict}", hex(pc), hex(lr), hex(far), hex(esr))
+        // The caller chain from the frame pointer (x29: [next fp, return address] per frame), which still
+        // names the callers when pc and lr are garbage (a jump to 0). Up to 12 frames, stopping at a null,
+        // misaligned or non-increasing fp.
+        let mut frames = Vec::new();
+        if let Ok(mut fp) = self.register(29, thread).await {
+            for _ in 0..12 {
+                if fp == 0 || fp % 8 != 0 {
+                    break;
+                }
+                let Ok(raw) = self.request(&format!("m{fp:x},10")).await else { break };
+                if raw.len() != 32 {
+                    break;
+                }
+                let word = |i: usize| u64::from_str_radix(&raw[i * 16..i * 16 + 16], 16).map(u64::swap_bytes).unwrap_or(0);
+                let (next, ret) = (word(0), word(1) & ((1 << 39) - 1));
+                if ret != 0 {
+                    frames.push(format!("{ret:#x}"));
+                }
+                if next <= fp {
+                    break;
+                }
+                fp = next;
+            }
+        }
+        let chain = if frames.is_empty() { String::new() } else { format!("; callers {}", frames.join(" ")) };
+        format!(" at pc {} (lr {}), address {}{mapping} (esr {}{access}), {verdict}{chain}", hex(pc), hex(lr), hex(far), hex(esr))
     }
 }
 
