@@ -301,6 +301,8 @@ pub async fn serve(
     // the fault registers (far, esr), looked up at the first fault worth explaining.
     let mut blessed: Vec<(u64, u64)> = Vec::new();
     let mut fault_registers: Option<Option<(u32, u32)>> = None;
+    // Code pages blessed because the app faulted running them (see the SIGBUS case below).
+    let mut fault_blessed: Vec<u64> = Vec::new();
     let deadline = (wait_seconds > 0).then(|| Duration::from_secs(wait_seconds as u64));
     let ended = loop {
         gdb.proxy.send_raw(&Gdb::frame(&resume)).await?;
@@ -356,6 +358,33 @@ pub async fn serve(
         // for these; deliver the original signal, never judge it.
         if metype == 5 && medata.first() == Some(&0x10003) {
             let signo = medata.get(1).copied().filter(|s| (1..=31).contains(s)).unwrap_or(0) as u8;
+            // SIGBUS running an executable page nobody blessed: a code page the app's JIT (Frida)
+            // changed without a page plan. Frida leaves pages out of its plan when it thinks code
+            // signing is "out of the way" (no CS disposition yet, which on TXM devices can be every
+            // page), then writes them anyway. Pages run only after a debugger write, so bless the
+            // faulting page now (its last byte written back as it is) and resume WITHOUT the signal:
+            // the instruction runs again. Once per page; a second fault there is passed on as before.
+            if signo == 10 {
+                if let Ok(pc) = gdb.register(PC, thread).await {
+                    let page = (pc & ((1 << 39) - 1)) & !(PAGE - 1);
+                    // Also when a page plan blessed it earlier: the plan comes BEFORE Frida's write, so a
+                    // later write can still leave it unrunnable; blessing again after the write fixes that.
+                    if page != 0 && !fault_blessed.contains(&page) {
+                        match gdb.bless_code_page(page).await {
+                            Ok(()) => {
+                                fault_blessed.push(page);
+                                blessed.push((page, 1));
+                                let n = fault_blessed.len();
+                                if n <= 8 || milestone(n as u64) {
+                                    events.log(format!("signal 10 at pc {pc:#x}: code page {page:#x} wasn't blessed; blessed it and ran the instruction again ({n} pages so far)"));
+                                }
+                                continue;
+                            }
+                            Err(error) => events.log(format!("signal 10 at pc {pc:#x}: couldn't bless page {page:#x}: {error}")),
+                        }
+                    }
+                }
+            }
             counts.signals += 1;
             if counts.signals <= 4 || milestone(counts.signals) {
                 // A fault's signal (SIGBUS, SIGSEGV, SIGILL): say where, and whether it's in a
@@ -806,6 +835,26 @@ impl Gdb {
             bail!("memory write refused: {bad}");
         }
         Ok(writes.len())
+    }
+
+    /// Blesses one executable code page the app faulted in: writes its last byte back as it is
+    /// (what a Frida page plan does for each page). Refuses a page that isn't mapped executable.
+    async fn bless_code_page(&mut self, page: u64) -> Result<(), Report> {
+        let info = self.request(&format!("qMemoryRegionInfo:{page:x}")).await?;
+        let permissions = info.split(';').find_map(|f| f.strip_prefix("permissions:")).unwrap_or("");
+        if !permissions.contains('x') {
+            bail!("not mapped executable ({})", if permissions.is_empty() { "none" } else { permissions });
+        }
+        let address = page + PAGE - 1;
+        let byte = self.request(&format!("m{address:x},1")).await?;
+        if byte.len() != 2 || u8::from_str_radix(&byte, 16).is_err() {
+            bail!("couldn't read it: {byte}");
+        }
+        let reply = self.request(&format!("M{address:x},1:{byte}")).await?;
+        if reply != "OK" {
+            bail!("memory write refused: {reply}");
+        }
+        Ok(())
     }
 
     /// Serves a Frida page plan at `buffer` (`length` bytes, in the app):
