@@ -14,7 +14,8 @@ permissions:
   contents: write
 
 concurrency:
-  group: group-ipa
+  # per branch: a group-test push must not cancel a group build (or the other way round)
+  group: group-ipa-${{ github.ref_name }}
   cancel-in-progress: true
 
 jobs:
