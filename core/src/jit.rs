@@ -303,6 +303,9 @@ pub async fn serve(
     let mut fault_registers: Option<Option<(u32, u32)>> = None;
     // Code pages blessed because the app faulted running them (see the SIGBUS case below).
     let mut fault_blessed: Vec<u64> = Vec::new();
+    // The last fault signal's description, logged when the app exits: only the first few and every 100th are
+    // logged as they happen, so the one that ended the app usually wasn't.
+    let mut last_fault_signal: Option<(u32, String)> = None;
     let deadline = (wait_seconds > 0).then(|| Duration::from_secs(wait_seconds as u64));
     let ended = loop {
         gdb.proxy.send_raw(&Gdb::frame(&resume)).await?;
@@ -342,6 +345,9 @@ pub async fn serve(
             }
         };
         if stop.starts_with('W') || stop.starts_with('X') {
+            if let Some((n, place)) = last_fault_signal.take() {
+                events.log(format!("last fault signal before the exit (#{n}){place}"));
+            }
             events.log(format!("process exited: {stop}"));
             break "exited";
         }
@@ -403,18 +409,20 @@ pub async fn serve(
                 }
             }
             counts.signals += 1;
+            // A fault's signal (SIGBUS, SIGSEGV, SIGILL): say where, and whether it's in a page a Frida page plan
+            // blessed, which tells a blessing TXM didn't take from a fault elsewhere. Described every time (kept
+            // for the exit line), logged for the first few and every 100th.
+            let place = if matches!(signo, 4 | 10 | 11) {
+                if fault_registers.is_none() {
+                    fault_registers = Some(gdb.fault_registers().await);
+                }
+                let place = gdb.describe_fault(thread, fault_registers.flatten(), &blessed).await;
+                last_fault_signal = Some((counts.signals as u32, format!(": signal {signo}{place}")));
+                place
+            } else {
+                String::new()
+            };
             if counts.signals <= 4 || milestone(counts.signals) {
-                // A fault's signal (SIGBUS, SIGSEGV, SIGILL): say where, and whether it's in a
-                // page a Frida page plan blessed, which tells a blessing TXM didn't take from a
-                // fault elsewhere.
-                let place = if matches!(signo, 4 | 10 | 11) {
-                    if fault_registers.is_none() {
-                        fault_registers = Some(gdb.fault_registers().await);
-                    }
-                    gdb.describe_fault(thread, fault_registers.flatten(), &blessed).await
-                } else {
-                    String::new()
-                };
                 events.log(format!("signal {signo} stopped here{place}; passing it on ({} so far)", counts.signals));
             }
             if signo != 0 {
