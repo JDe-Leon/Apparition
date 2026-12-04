@@ -358,15 +358,32 @@ pub async fn serve(
         // for these; deliver the original signal, never judge it.
         if metype == 5 && medata.first() == Some(&0x10003) {
             let signo = medata.get(1).copied().filter(|s| (1..=31).contains(s)).unwrap_or(0) as u8;
-            // SIGBUS running an executable page nobody blessed: a code page the app's JIT (Frida)
+            // SIGBUS fetching from an executable page nobody blessed: a code page the app's JIT (Frida)
             // changed without a page plan. Frida leaves pages out of its plan when it thinks code
             // signing is "out of the way" (no CS disposition yet, which on TXM devices can be every
             // page), then writes them anyway. Pages run only after a debugger write, so bless the
             // faulting page now (its last byte written back as it is) and resume WITHOUT the signal:
             // the instruction runs again. Once per page; a second fault there is passed on as before.
             if signo == 10 {
-                if let Ok(pc) = gdb.register(PC, thread).await {
-                    let page = (pc & ((1 << 39) - 1)) & !(PAGE - 1);
+                // Only an instruction fetch: the ESR says instruction abort (EC 0x20/0x21), or, when
+                // debugserver doesn't list esr, the fault address is in the pc's own page. A data
+                // SIGBUS (a truncated file mapping…) has its pc in ordinary code and is left alone.
+                if fault_registers.is_none() {
+                    fault_registers = Some(gdb.fault_registers().await);
+                }
+                let (far, esr) = match fault_registers.flatten() {
+                    Some((far, esr)) => (gdb.register(far, thread).await.ok(), gdb.register(esr, thread).await.ok()),
+                    None => (None, None),
+                };
+                let pc = gdb.register(PC, thread).await.ok();
+                let mask = |a: u64| (a & ((1 << 39) - 1)) & !(PAGE - 1);
+                let fetch = match (esr, far, pc) {
+                    (Some(esr), _, _) => matches!((esr >> 26) & 0x3f, 0x20 | 0x21),
+                    (None, Some(far), Some(pc)) => mask(far) == mask(pc),
+                    _ => false,
+                };
+                if let (true, Some(pc)) = (fetch, pc) {
+                    let page = mask(pc);
                     // Also when a page plan blessed it earlier: the plan comes BEFORE Frida's write, so a
                     // later write can still leave it unrunnable; blessing again after the write fixes that.
                     if page != 0 && !fault_blessed.contains(&page) {
