@@ -120,33 +120,30 @@ jobs:
           path: Apparition/build/Apparition-Group.ipa
           if-no-files-found: error
 
-  publish:
-    # After every build has finished or given up, whichever runners got capacity.
-    needs: ipa
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v7
-        with:
-          pattern: Apparition-Group-ipa-*
-          path: ipas
-      # `group` publishes group-latest (what the group installs); any other branch (group-test) publishes its
-      # own <branch>-latest prerelease, so a test build never replaces the group's.
-      - name: Publish the first IPA as the group-latest release (or <branch>-latest for a test branch)
+      # The FIRST runner to build this commit publishes it at once, so nobody waits on slow or capacity-starved
+      # runners (macOS arm64 queues can sit for 15 min and then give up). Later runners see the release already
+      # says "Built from <this commit>" and skip. Two finishing in the same second both upload the same commit's
+      # IPA, which is harmless. `group` publishes group-latest (what the group installs); any other branch
+      # (group-test) publishes its own <branch>-latest prerelease, so a test build never replaces the group's.
+      - name: Publish this IPA if it is the first one built for this commit
+        working-directory: Apparition
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           tag=group-latest; title="Apparition (group build)"
           if [[ "${GITHUB_REF_NAME}" != "group" ]]; then tag="${GITHUB_REF_NAME}-latest"; title="Apparition (${GITHUB_REF_NAME} build)"; fi
-          ipa="$(find ipas -name Apparition-Group.ipa | sort | head -1)"
-          [[ -n "$ipa" ]] || { echo "::error::no runner built the IPA"; exit 1; }
-          echo "publishing $ipa"
-          cp "$ipa" Apparition-Group.ipa
-          notes="Built from ${GITHUB_SHA::7} on $(date -u +%Y-%m-%d). Install with SideInstaller: https://sideinstaller.net/open.html?url=https%3A%2F%2Fgithub.com%2F${GITHUB_REPOSITORY%%/*}%2F${GITHUB_REPOSITORY##*/}%2Freleases%2Fdownload%2F${tag}%2FApparition-Group.ipa"
+          sha7="${GITHUB_SHA::7}"
+          if gh release view "$tag" --json body -q .body 2>/dev/null | grep -q "Built from ${sha7} "; then
+            echo "another runner already published ${sha7} to ${tag}; nothing to do"
+            exit 0
+          fi
+          cp build/Apparition-Group.ipa Apparition-Group.ipa
+          notes="Built from ${sha7} on $(date -u +%Y-%m-%d) by ${{ matrix.runner }}. Install with SideInstaller: https://sideinstaller.net/open.html?url=https%3A%2F%2Fgithub.com%2F${GITHUB_REPOSITORY%%/*}%2F${GITHUB_REPOSITORY##*/}%2Freleases%2Fdownload%2F${tag}%2FApparition-Group.ipa"
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" Apparition-Group.ipa --clobber
             gh release edit "$tag" --notes "$notes" --target "$GITHUB_SHA"
           else
             gh release create "$tag" Apparition-Group.ipa --title "$title" --notes "$notes" --target "$GITHUB_SHA" --prerelease
           fi
+          echo "published ${sha7} from ${{ matrix.runner }} to ${tag}"
