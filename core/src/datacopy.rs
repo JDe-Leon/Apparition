@@ -25,8 +25,14 @@ use serde_json::{Map, Value, json};
 
 use crate::migrate::{CHUNK, ROOTS, skipped, target_name};
 
-/// Files copied at once, each over its own pair of connections.
-const WORKERS: usize = 4;
+/// Pairs of connections, each copying one file at a time.
+const WORKERS: usize = 6;
+/// How many of them read folders first when copying starts at once; they copy too afterwards.
+const READERS: usize = 2;
+/// With this much free storage copying starts at once, while the folders are still being read.
+/// With less, everything is read first, so a device without room is told before anything is
+/// copied. iOS doesn't say how much data an app holds; FF7EC's is about 24 GB.
+const ROOMY: u64 = 40_000_000_000;
 /// A copy that fails on this many files is stopped: the rest would fail the same way.
 const MAX_FAILURES: usize = 25;
 /// Storage left free after the copy, so the device isn't filled to the last byte.
@@ -245,6 +251,10 @@ struct Item {
 #[derive(Default, Clone, Debug)]
 struct State {
     copying: bool,
+    /// Folders are still being read: the totals grow.
+    reading: bool,
+    /// Storage the files found so far take.
+    needed: u64,
     /// Files to copy; the ones already there aren't among them.
     files_total: u64,
     bytes_total: u64,
@@ -265,11 +275,12 @@ impl State {
     fn report(&self, started: Instant) -> Value {
         json!({
             "phase": if self.copying { "copying" } else { "reading" },
+            "reading": self.reading,
             "files": self.files, "filesTotal": self.files_total,
             "bytes": self.bytes, "bytesTotal": self.bytes_total,
             "keptFiles": self.kept_files, "keptBytes": self.kept_bytes,
             "failed": self.failed.len(),
-            "fraction": if self.copying { self.fraction() } else { 0.0 },
+            "fraction": if self.copying && !self.reading { self.fraction() } else { 0.0 },
             "seconds": started.elapsed().as_secs_f64(),
         })
     }
@@ -293,14 +304,30 @@ struct Folders {
     reading: usize,
 }
 
+impl Folders {
+    fn done(&self) -> bool {
+        self.waiting.is_empty() && self.reading == 0
+    }
+}
+
+fn no_room(needed: u64, free: u64, total: bool) -> Report {
+    let (least, after) = if total {
+        ("", "Nothing was copied.")
+    } else {
+        ("at least ", "The copy was stopped; the old app is unchanged. Free up storage and start it again to carry on.")
+    };
+    report!("Not enough free storage: the copy needs {least}{} and this device had {} free. {after}", gigabytes(needed + SPARE), gigabytes(free)).into()
+}
+
 /// Reads folders until none are left, making each in the new app and listing what to copy.
 async fn read_folders<C: Container>(
     source: &mut C,
     target: &mut C,
     rules: &Rules,
     folders: &RefCell<Folders>,
-    items: &RefCell<Vec<Item>>,
+    items: &RefCell<VecDeque<Item>>,
     state: &RefCell<State>,
+    limit: Option<u64>,
 ) -> Result<(), Report> {
     loop {
         let next = {
@@ -321,6 +348,13 @@ async fn read_folders<C: Container>(
         let result = read_folder(source, target, rules, &from_dir, &to_dir, folders, items, state).await;
         folders.borrow_mut().reading -= 1;
         result?;
+        // Copying already: stop as soon as what was found can't fit.
+        let needed = state.borrow().needed;
+        if let Some(free) = limit
+            && needed + SPARE > free
+        {
+            return Err(no_room(needed, free, false));
+        }
     }
 }
 
@@ -332,7 +366,7 @@ async fn read_folder<C: Container>(
     from_dir: &str,
     to_dir: &str,
     folders: &RefCell<Folders>,
-    items: &RefCell<Vec<Item>>,
+    items: &RefCell<VecDeque<Item>>,
     state: &RefCell<State>,
 ) -> Result<(), Report> {
     let names = match source.list(from_dir).await {
@@ -393,7 +427,9 @@ async fn read_folder<C: Container>(
                 } else {
                     state.files_total += 1;
                     state.bytes_total += info.size;
-                    items.borrow_mut().push(Item { from, to, size: info.size, modified: info.modified });
+                    // Each file takes whole 4 KB blocks.
+                    state.needed += info.size.div_ceil(4096) * 4096;
+                    items.borrow_mut().push_back(Item { from, to, size: info.size, modified: info.modified });
                 }
             }
         }
@@ -401,14 +437,23 @@ async fn read_folder<C: Container>(
     Ok(())
 }
 
+/// Copies the files found, until there are none and no folder is left that could add one.
 async fn copy_files<C: Container>(
     source: &mut C,
     target: &mut C,
+    folders: &RefCell<Folders>,
     items: &RefCell<VecDeque<Item>>,
     state: &RefCell<State>,
 ) -> Result<(), Report> {
     loop {
-        let Some(item) = items.borrow_mut().pop_front() else { return Ok(()) };
+        let next = items.borrow_mut().pop_front();
+        let Some(item) = next else {
+            if folders.borrow().done() {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            continue;
+        };
         let arrived = std::cell::Cell::new(0u64);
         let moved = |bytes: u64| {
             arrived.set(arrived.get() + bytes);
@@ -494,24 +539,25 @@ async fn copy_data<C: Container>(pairs: &mut [(C, C)], rules: &Rules, free: Opti
         waiting: ROOTS.iter().map(|root| (root.to_string(), root.to_string())).collect(),
         reading: 0,
     });
-    let items = RefCell::new(Vec::new());
-    futures_util::future::try_join_all(
-        pairs.iter_mut().map(|(source, target)| read_folders(source, target, rules, &folders, &items, state)),
-    )
-    .await?;
+    let items = RefCell::new(VecDeque::new());
+    state.borrow_mut().reading = true;
 
-    let mut items = items.into_inner();
-    // Each file takes whole 4 KB blocks.
-    let needed: u64 = items.iter().map(|item| item.size.div_ceil(4096) * 4096).sum();
-    if let Some(free) = free
-        && needed > 0
-        && needed + SPARE > free
-    {
-        bail!(
-            "Not enough free storage: the copy needs {} and this device has {} free. Nothing was copied.",
-            gigabytes(needed + SPARE),
-            gigabytes(free)
-        );
+    let at_once = free.is_none_or(|free| free >= ROOMY);
+    if !at_once {
+        futures_util::future::try_join_all(
+            pairs.iter_mut().map(|(source, target)| read_folders(source, target, rules, &folders, &items, state, None)),
+        )
+        .await?;
+        let needed = state.borrow().needed;
+        if let Some(free) = free
+            && needed > 0
+            && needed + SPARE > free
+        {
+            return Err(no_room(needed, free, true));
+        }
+        state.borrow_mut().reading = false;
+        // Big files first, so the workers finish together on small ones.
+        items.borrow_mut().make_contiguous().sort_by(|a: &Item, b: &Item| b.size.cmp(&a.size));
     }
     if rules.ff7ec
         && rules.parts.settings
@@ -519,11 +565,18 @@ async fn copy_data<C: Container>(pairs: &mut [(C, C)], rules: &Rules, free: Opti
     {
         copy_mod_settings(source, target, state).await?;
     }
-    // Big files first, so the workers finish together on small ones.
-    items.sort_by(|a, b| b.size.cmp(&a.size));
     state.borrow_mut().copying = true;
-    let items = RefCell::new(VecDeque::from(items));
-    futures_util::future::try_join_all(pairs.iter_mut().map(|(source, target)| copy_files(source, target, &items, state))).await?;
+    futures_util::future::try_join_all(pairs.iter_mut().enumerate().map(|(index, (source, target))| {
+        let (folders, items) = (&folders, &items);
+        async move {
+            if index < READERS {
+                read_folders(source, target, rules, folders, items, state, free).await?;
+                state.borrow_mut().reading = false;
+            }
+            copy_files(source, target, folders, items, state).await
+        }
+    }))
+    .await?;
     Ok(())
 }
 
@@ -569,8 +622,9 @@ async fn open(
 }
 
 /// Copies the data of the installed app `from` to the installed app `to` until done or
-/// `tools::stop(key)`. `on_progress` gets `{phase: "reading"|"copying", files, filesTotal, bytes,
-/// bytesTotal, keptFiles, keptBytes, failed, fraction, seconds}` twice a second. Returns the same
+/// `tools::stop(key)`. `on_progress` gets `{phase: "reading"|"copying", reading, files, filesTotal, bytes,
+/// bytesTotal, keptFiles, keptBytes, failed, fraction, seconds}` twice a second; while `reading`, the
+/// totals still grow and `fraction` is 0. Returns the same
 /// counts with `ended: "done"|"stopped"` and `failed` as the list of files that didn't arrive.
 #[allow(clippy::too_many_arguments)]
 async fn copy_app_data(
@@ -839,6 +893,28 @@ mod tests {
         run_parts(&old, &new, OLD, NEW, None, 5).await.0.unwrap();
         assert_eq!(new.get("/Documents/GameSave/a.bytes").unwrap(), "mine");
         assert_eq!(new.paths().len(), 7);
+    }
+
+    #[tokio::test]
+    async fn reading_first_copies_the_same() {
+        // Room for the game, but not enough to start before knowing that.
+        let (old, at_once, read_first) = (game(), fresh(), fresh());
+        run(&old, &at_once, OLD, NEW, Some(ROOMY)).await.0.unwrap();
+        let (result, state) = run(&old, &read_first, OLD, NEW, Some(ROOMY - 1)).await;
+        result.unwrap();
+        assert_eq!(at_once.paths(), read_first.paths());
+        assert!(!state.reading && state.fraction() == 1.0);
+    }
+
+    #[tokio::test]
+    async fn copying_at_once_stops_when_what_is_found_cannot_fit() {
+        let (old, new) = (game(), fresh());
+        let folders = RefCell::new(Folders { waiting: VecDeque::from([("/Library".to_string(), "/Library".to_string())]), reading: 0 });
+        let (items, state) = (RefCell::new(VecDeque::new()), RefCell::new(State::default()));
+        let (mut source, mut target) = (old.clone(), new.clone());
+        let result =
+            read_folders(&mut source, &mut target, &Rules::new(OLD, NEW, ALL), &folders, &items, &state, Some(SPARE + 4096)).await;
+        assert!(crate::errors::describe(&result.unwrap_err()).contains("needs at least"));
     }
 
     #[tokio::test]

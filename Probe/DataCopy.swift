@@ -41,6 +41,8 @@ final class DataCopyModel {
 
     struct Progress: Decodable, Sendable {
         let phase: String
+        /// Folders are still being read: the totals grow, and there's no fraction yet.
+        let reading: Bool
         let files: Int
         let filesTotal: Int
         let bytes: Int64
@@ -74,7 +76,7 @@ final class DataCopyModel {
     private(set) var reconnecting = false
     private(set) var progress: Progress?
     private(set) var result: Result?
-    /// When copying began, after reading: the time left is measured from here.
+    /// When the totals were known and copying went on: the time left is measured from here.
     private var copyingSince: (seconds: Double, fraction: Double)?
 
     init(probe: ProbeModel) { self.probe = probe }
@@ -105,7 +107,7 @@ final class DataCopyModel {
 
     /// Seconds left, once enough was copied to tell.
     var secondsLeft: Double? {
-        guard let progress, progress.copying, let start = copyingSince else { return nil }
+        guard let progress, progress.copying, !progress.reading, let start = copyingSince else { return nil }
         let (done, took) = (progress.fraction - start.fraction, progress.seconds - start.seconds)
         guard took > 10, done > 0.002 else { return nil }
         return (1 - progress.fraction) * took / done
@@ -176,7 +178,7 @@ final class DataCopyModel {
     private func received(_ new: Progress) {
         guard running else { return }
         reconnecting = false
-        if new.copying, copyingSince == nil { copyingSince = (new.seconds, new.fraction) }
+        if new.copying, !new.reading, copyingSince == nil { copyingSince = (new.seconds, new.fraction) }
         // Reports hop to the main actor one by one and could arrive out of order.
         if let old = progress, old.seconds > new.seconds { return }
         progress = new

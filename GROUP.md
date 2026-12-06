@@ -74,6 +74,7 @@ FF7EC Reunion is its own app and starts empty. With both installed:
 
 1. Install FF7EC Reunion through Apparition, with the same Apple ID as the old game. Don't open it yet.
 2. Check there is room: the copy needs as much free storage as the game's data, about 24 GB, plus 1 GB.
+   With 40 GB or more free it starts copying at once; with less it reads everything first to check that it fits.
 3. Tools > **Copy App Data**. Both games are chosen already. Pick what to copy: game data, game save, mod settings.
 4. **Copy Data…** closes both games and starts. Keep Apparition open and LocalDevVPN connected until it's done.
 5. Open FF7EC Reunion and check the account before deleting the old game.

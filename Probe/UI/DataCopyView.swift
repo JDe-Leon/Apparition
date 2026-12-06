@@ -88,6 +88,13 @@ struct DataCopyView: View {
                 ProgressView("Stopping…")
             } else if copy.reconnecting {
                 ProgressView("Connection lost, trying again…")
+            } else if let progress = copy.progress, progress.copying, progress.reading {
+                ProgressView("Copying, and finding the rest…")
+                LabeledContent("Copied", value: "\(size(progress.bytes)), \(progress.files.formatted()) files")
+                LabeledContent("Found So Far", value: "\(size(progress.bytesTotal)), \(progress.filesTotal.formatted()) files")
+                if progress.keptFiles > 0 {
+                    LabeledContent("Already There", value: progress.keptFiles.formatted())
+                }
             } else if let progress = copy.progress, progress.copying {
                 ProgressView(value: min(max(progress.fraction, 0), 1)) {
                     Text("\(Int(progress.fraction * 100))%").monospacedDigit()
@@ -99,7 +106,7 @@ struct DataCopyView: View {
                 }
                 LabeledContent("Time Left", value: timeLeft)
             } else {
-                ProgressView("Reading the app's files…")
+                ProgressView("Checking that everything fits…")
                 if let progress = copy.progress {
                     LabeledContent("Found", value: (progress.filesTotal + progress.keptFiles).formatted())
                 }

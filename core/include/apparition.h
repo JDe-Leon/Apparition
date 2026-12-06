@@ -138,7 +138,7 @@ char *apparition_migrate_container(struct AdapterHandle *adapter, struct RsdHand
                                    const char *from, const char *to);
 // The same copy for an app with a lot of data, started by a person: several files at once, and
 // files that already arrived are kept, so a copy that ended early carries on. Closes both apps
-// first. on_progress(context, json) gets {phase: "reading"|"copying", files, filesTotal, bytes,
+// first. on_progress(context, json) gets {phase: "reading"|"copying", reading, files, filesTotal, bytes,
 // bytesTotal, keptFiles, keptBytes, failed, fraction, seconds} twice a second, valid only during
 // the call. parts: what FF7EC Reunion gets from the old FF7EC, 1 game data | 2 game save | 4 mod
 // settings; other apps are copied whole. free_bytes: the device's free storage, 0 when unknown. Blocks until done or
