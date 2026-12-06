@@ -236,6 +236,14 @@ impl Drop for Registration {
     }
 }
 
+/// Opens a plain session `key` for work elsewhere in the core: `stop(key)` notifies the first value
+/// until the second is dropped.
+pub(crate) fn begin(key: &str) -> Result<(Arc<Notify>, impl Drop + use<>), Report> {
+    let stop = Arc::new(Notify::new());
+    let registration = Registration::new(key, Session { stop: stop.clone(), moves: None })?;
+    Ok((stop, registration))
+}
+
 /// Ends the session `key` (clearing a location or condition, or stopping a stream). False when
 /// none runs under that key.
 pub fn stop(key: &str) -> bool {

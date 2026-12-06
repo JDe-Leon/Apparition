@@ -34,6 +34,7 @@ mod identity;
 mod ipa;
 pub mod legacy;
 mod migrate;
+mod datacopy;
 mod container;
 pub mod package;
 pub mod install_plan;
@@ -1221,6 +1222,10 @@ pub fn init_logging(path: &std::path::Path, idevice_debug: bool) {
         // RemotePairing pairing file (its private key included) and the decrypted pair-setup and
         // pair-verify TLVs. The log is shared in debug traces and read by people and models.
         .with_target("idevice::remote_pairing", LevelFilter::INFO)
+        // Nor AFC's: it prints every packet received, file contents included. Copying a game's data
+        // (datacopy.rs) would write several times its 24 GB into the log. Errors only, because a
+        // file attribute it doesn't know is a warning per file.
+        .with_target("idevice::services::afc", LevelFilter::ERROR)
         .with_target("apple_codesign", LevelFilter::ERROR)
         // Never the ordinary log: the verbose record has a file of its own.
         .with_target(isideload::auth::wire_log::TARGET, LevelFilter::OFF);

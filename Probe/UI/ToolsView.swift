@@ -14,6 +14,7 @@ enum ToolRoute: Hashable {
     case readiness
     case appData
     case appDataBrowser(String)
+    case dataCopy
     case sysdiagnose
 }
 
@@ -72,6 +73,10 @@ struct ToolsView: View {
                         ToolRow(title: "App Data", systemImage: "folder",
                                 detail: "Browse development-readable data, export files, or move a backup.")
                     }
+                    NavigationLink(value: ToolRoute.dataCopy) {
+                        ToolRow(title: "Copy App Data", systemImage: "doc.on.doc",
+                                detail: tools.dataCopy.running ? "Copying now…" : "Move one app's data to another, like FF7EC's to FF7EC Reunion.")
+                    }
                     NavigationLink(value: ToolRoute.sysdiagnose) {
                         ToolRow(title: "Sysdiagnose", systemImage: "waveform.path.ecg",
                                 detail: "Capture a diagnostic archive manually and review it before sharing.")
@@ -128,6 +133,12 @@ struct ToolsView: View {
                     EmptyView()
                     #else
                     AppDataBrowserView(tools: tools, model: model, bundleId: bundleId)
+                    #endif
+                case .dataCopy:
+                    #if os(tvOS)
+                    EmptyView()
+                    #else
+                    DataCopyView(copy: tools.dataCopy)
                     #endif
                 case .sysdiagnose:
                     #if os(tvOS)

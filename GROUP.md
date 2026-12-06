@@ -10,6 +10,7 @@ changes below, so it can be installed and kept running with no computer where iO
 | Pairs with itself from Settings on iOS 27 and later | `core/src/selfpair.rs`, `Probe/SelfPairing.swift` |
 | Imports pairing files from other tools: RemotePairing records, and lockdown pair records (iLoader, StikDebug, SideInstaller), which work up to iOS 26.3 | `Probe/PairingRecord.swift`, `core/src/tunnel.rs` |
 | Takes over an app already installed (by another copy of Apparition, or another sideloader): Library > Other apps > Manage with Apparition, then its IPA. Updated in place, data kept | `Probe/LibraryModel.swift`, `Probe/UI/LibraryView.swift` |
+| Copies one app's data to another on the device, with no computer: Tools > Copy App Data | `core/src/datacopy.rs`, `Probe/DataCopy.swift`, `Probe/UI/DataCopyView.swift` |
 | Doesn't offer upstream's releases as updates (they'd replace these changes) | `Probe/SelfUpdate.swift` |
 | Builds the IPA on GitHub Actions and publishes it at a fixed link | `.github/workflows/group-ipa.yml` |
 
@@ -66,6 +67,20 @@ Apparition next closes. Choosing Apparition's own IPA as an app to install is re
 take the ID this copy holds. Copies built before this change can't update themselves: update those once with siboot,
 SideInstaller or your sideloader, installing over the existing copy (never uninstall first: the
 library and pairing live in it).
+
+## Moving FF7EC's data to FF7EC Reunion
+
+FF7EC Reunion is its own app and starts empty. With both installed:
+
+1. Install FF7EC Reunion through Apparition, with the same Apple ID as the old game. Don't open it yet.
+2. Check there is room: the copy needs as much free storage as the game's data, about 24 GB, plus 1 GB.
+3. Tools > **Copy App Data**. Both games are chosen already. Pick what to copy: game data, game save, mod settings.
+4. **Copy Data…** closes both games and starts. Keep Apparition open and LocalDevVPN connected until it's done.
+5. Open FF7EC Reunion and check the account before deleting the old game.
+
+If it's stopped or interrupted, start it again: files that arrived aren't copied twice. The old game isn't
+changed. The account is in the Keychain, which isn't copied; it has carried over when both apps were
+signed with the same Apple ID, so make sure the account can be recovered first.
 
 ## Refreshing away from Wi-Fi (Install Signed Copy)
 

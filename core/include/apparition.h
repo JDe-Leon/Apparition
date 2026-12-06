@@ -136,6 +136,16 @@ char *apparition_uninstall(struct AdapterHandle *adapter, struct RsdHandshakeHan
 // Both must be development-signed. Remove the old copy only when failed is empty.
 char *apparition_migrate_container(struct AdapterHandle *adapter, struct RsdHandshakeHandle *handshake,
                                    const char *from, const char *to);
+// The same copy for an app with a lot of data, started by a person: several files at once, and
+// files that already arrived are kept, so a copy that ended early carries on. Closes both apps
+// first. on_progress(context, json) gets {phase: "reading"|"copying", files, filesTotal, bytes,
+// bytesTotal, keptFiles, keptBytes, failed, fraction, seconds} twice a second, valid only during
+// the call. parts: what FF7EC Reunion gets from the old FF7EC, 1 game data | 2 game save | 4 mod
+// settings; other apps are copied whole. free_bytes: the device's free storage, 0 when unknown. Blocks until done or
+// apparition_tool_stop(key): {ok, ended: "done"|"stopped", failed: [path: reason], ...the counts}.
+char *apparition_copy_app_data(struct AdapterHandle *adapter, struct RsdHandshakeHandle *handshake,
+                               const char *key, const char *from, const char *to, uint32_t parts, uint64_t free_bytes,
+                               void (*on_progress)(void *context, const char *json), void *context);
 // Reads an app's development-readable Documents/Library data through house_arrest:
 // browse returns {path, entries:[{name,path,kind,bytes}]}; cache paths stay excluded.
 char *apparition_container_browse(struct AdapterHandle *adapter, struct RsdHandshakeHandle *handshake,

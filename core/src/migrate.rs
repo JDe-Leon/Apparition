@@ -41,7 +41,7 @@ pub(crate) fn skipped(path: &str) -> bool {
 
 /// The name `name` takes in the new container's `dir`: a preferences file is named after the
 /// bundle ID (`<id>.plist`), so it follows the app to its new one.
-fn target_name(dir: &str, name: &str, from: &str, to: &str) -> String {
+pub(crate) fn target_name(dir: &str, name: &str, from: &str, to: &str) -> String {
     if dir == "/Library/Preferences"
         && let Some(rest) = name.strip_prefix(from)
         && rest.starts_with('.')

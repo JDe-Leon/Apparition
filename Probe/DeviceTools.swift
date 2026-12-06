@@ -467,9 +467,12 @@ private struct NetworkEventWire: Decodable, Sendable {
 @MainActor @Observable
 final class DeviceToolsModel {
     let probe: ProbeModel
+    /// Copying one app's data to another (Tools > Copy App Data).
+    let dataCopy: DataCopyModel
 
     init(probe: ProbeModel) {
         self.probe = probe
+        dataCopy = DataCopyModel(probe: probe)
         recentPlaces = Self.loadRecentPlaces()
     }
 
