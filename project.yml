@@ -66,6 +66,9 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UIFileSharingEnabled: true
+        # Without a launch screen iOS runs the app in its old 320x480 compatibility mode on iPhone:
+        # black bars above and below, and every screen scaled up (huge text on small phones).
+        UILaunchScreen: {}
         LSSupportsOpeningDocumentsInPlace: true
         # apparition://source?url=<source> opens Add Source with it filled in (RootView).
         # apparition://enable-jit?bundle-id=…&pid=… (and the same under StikDebug's schemes,
