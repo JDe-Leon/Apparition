@@ -22,7 +22,9 @@ jobs:
   ipa:
     # Several images at once: GitHub's macOS runners are often short of capacity, and a job
     # that gets none is cancelled after 15 minutes. Each that builds keeps its IPA as an
-    # artifact; only the publish job below touches the release, with the first one.
+    # artifact, and the FIRST one to finish publishes it (last step); the rest skip.
+    # RULE (owner, 12-06): never make publishing wait for all runners (no separate publish job
+    # with `needs:` on this matrix). See CLAUDE.md.
     strategy:
       fail-fast: false
       matrix:

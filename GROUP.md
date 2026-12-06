@@ -97,3 +97,9 @@ Before this, that request went unanswered and the app hung or crashed loading th
 
 A loop of faults or signals is logged at its first few, then at the 100th, 1000th, and so on,
 each with its time, which shows how fast it runs.
+
+## Building (maintainers)
+
+Every push to `group` builds on several macOS runners at once, and the first runner to finish publishes the
+IPA to `group-latest` straight away; it never waits for the other runners. The owner wants it kept that way;
+the full rules are in CLAUDE.md.
