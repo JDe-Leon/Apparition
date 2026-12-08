@@ -14,6 +14,7 @@ These are the group owner's standing rules for building and publishing the group
   (or `<branch>-latest`) for "Built from <sha7>".
 - **Where builds go.** A push to `group` publishes `group-latest`, the link the group installs:
   https://github.com/JDe-Leon/Apparition/releases/download/group-latest/Apparition-Group.ipa
-  A push to `group-test` publishes `group-test-latest` instead and leaves the group's link alone.
+  Commit and push to `group` directly, so members update from inside the app (Check for Update). Don't use
+  `group-test` (owner's rule, 2026-12-08: it's extra work).
 - **No local builds.** Building needs macOS and Xcode 26; use the runners. A commit that changes only docs can
   carry `[skip ci]` so it doesn't rebuild and republish the same app.
