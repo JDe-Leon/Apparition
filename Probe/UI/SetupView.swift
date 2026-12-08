@@ -20,12 +20,14 @@ struct SetupStatus {
         anisette = account.hasAnisette
         // Signed in now, or able to sign in unattended with the remembered password (not while
         // that waits for the person, after a 2FA code went unentered).
-        self.account = account.team != nil || (account.rememberPassword && Keychain.hasPassword && !account.autoSignInPaused)
+        // Signing in needs an anisette server, whose field is in this step, so a remembered password
+        // alone isn't done (an imported certificate signs without an Apple ID, so it needs none).
+        let signIn = account.team != nil || (account.rememberPassword && Keychain.hasPassword && !account.autoSignInPaused)
+        self.account = signIn && (anisette || SigningStore.signsWithOwnCertificate)
     }
 
-    /// The Connection step: how to reach the device, and the anisette server that goes with it
-    /// (an imported certificate signs without an Apple ID, so it needs none).
-    var connection: Bool { companion && (anisette || SigningStore.signsWithOwnCertificate) }
+    /// The Connection step: how to reach the device. The anisette server belongs to the Apple ID step.
+    var connection: Bool { companion }
 
     static let stepCount = 3
     var doneCount: Int { [connection, paired, account].filter { $0 }.count }
@@ -67,8 +69,7 @@ struct SetupView: View {
                               blocked: status.companion ? nil : "Choose how Apparition connects first: pairing goes through it.") {
                         PairStep(model: model)
                     }
-                    StepPanel(number: 3, title: "Apple ID", systemImage: "person.crop.circle", done: status.account,
-                              blocked: status.anisette ? nil : "Set an anisette server below the sign-in form, or pair with your computer in the Connection step.") {
+                    StepPanel(number: 3, title: "Apple ID", systemImage: "person.crop.circle", done: status.account) {
                         AppleIDStep(account: account)
                     }
                     finish(status)
@@ -344,6 +345,9 @@ struct AppleIDStep: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
+            if !account.hasAnisette {
+                Note(text: "No anisette server is set, and Apple's sign-in needs one. Tap Default under Anisette server below, or pair with your computer in the Connection step.", kind: .warning)
+            }
             if let team = account.team {
                 Note(text: "Signed in\(account.email.map { " as \($0)" } ?? ""), team \(team.name ?? team.id).", kind: .success)
             } else {
